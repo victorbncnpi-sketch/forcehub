@@ -31,10 +31,20 @@ export const forcaCompra = (aa, ab) => (aa + ab) > 0 ? aa / (aa + ab) : null;
 const ladoDe = (p) => p == null || p === 0.5 ? "neutro" : p > 0.5 ? "compra" : "venda";
 // Variação do IBOV no dia contra o fechamento do pregão anterior guardado
 // (calculada no preparo da série: campo `vd`).
+// Também a ABERTURA: quanto o índice andou do fechamento da véspera até o fim
+// do 1º candle (o gap). Ela fica fora da conta compradores x vendedores — o
+// servidor guarda o 1º candle à parte (ver api/_fluxo.js).
+const comAbertura = (d, ant) => {
+  const a = d.abertura;
+  if (!a) return { ...d, abMov: null, abPct: null };
+  const base = ant && ant.c ? ant.c : a.o;
+  return { ...d, abMov: a.c - base, abPct: base ? ((a.c - base) / base) * 100 : null };
+};
 const comVariacao = (dias) => dias.map((d, i) => {
   const ant = i > 0 ? dias[i - 1] : null;
-  return { ...d, vd: ant && ant.c && d.c ? ((d.c - ant.c) / ant.c) * 100 : null };
+  return comAbertura({ ...d, vd: ant && ant.c && d.c ? ((d.c - ant.c) / ant.c) * 100 : null }, ant);
 });
+const fmtAbertura = (d) => d.abMov == null ? "—" : `${fmtSaldo(d.abMov)} pts (${fmtVar(d.abPct)})`;
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const segundaDe = (iso) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
 // Quando há pregões demais para a largura, o gráfico soma por semana (ou mês).
@@ -59,7 +69,7 @@ const rotuloGrupo = (h) => h.grupo === "mes"
 const quemDominou = (p) => p == null ? "—" : p === 0.5 ? "Empate · 50%" : p > 0.5 ? `Compradores · ${fmtPct(p)}` : `Vendedores · ${fmtPct(1 - p)}`;
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 const corPct = (p) => p == null || p === 0.5 ? T.mut : p > 0.5 ? T.green : T.red;
-const fmtVar = (v) => v == null ? "—" : (v > 0 ? "+" : "") + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%";
+const fmtVar = (v) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%";
 
 function passoRedondo(bruto) {
   const p = Math.pow(10, Math.floor(Math.log10(Math.max(bruto, 1e-6))));
@@ -223,6 +233,12 @@ function ForcaChart({ diarios }) {
             <span style={{ color: T.mut, flex: 1 }}>Quem dominou</span>
             <span style={{ color: corPct(hp), fontWeight: 700 }}>{quemDominou(hp)}</span>
           </div>
+          {!h.grupo && h.abMov != null && (
+            <div style={{ display: "flex", gap: 7, fontSize: 11.5, marginTop: 6, paddingTop: 6, borderTop: "1px solid " + T.line, color: T.dim }}>
+              <span style={{ flex: 1 }}>Abertura (fora da conta)</span>
+              <span style={{ fontFamily: T.mono }}>{fmtAbertura(h)}</span>
+            </div>
+          )}
           <div style={{ display: "flex", gap: 7, fontSize: 11.5, marginTop: 3, color: T.dim }}>
             <span style={{ flex: 1 }}>{h.grupo ? "Variação do Ibovespa no período" : "Variação do Ibovespa no dia"}</span>
             <span style={{ fontFamily: T.mono }}>{fmtVar(h.vd)}</span>
@@ -379,7 +395,8 @@ export default function EstudoFluxo() {
   const parcialFull = useMemo(() => {
     if (!parcialBruto) return null;
     const ant = serie.length ? serie[serie.length - 1] : null;
-    return { ...parcialBruto, parcial: true, vd: ant && ant.c && parcialBruto.c && ant.date < parcialBruto.date ? ((parcialBruto.c - ant.c) / ant.c) * 100 : null };
+    const antOk = ant && ant.date < parcialBruto.date ? ant : null;
+    return comAbertura({ ...parcialBruto, parcial: true, vd: antOk && antOk.c && parcialBruto.c ? ((parcialBruto.c - antOk.c) / antOk.c) * 100 : null }, antOk);
   }, [parcialBruto, serie]);
 
   const dias = useMemo(() => {
@@ -476,6 +493,7 @@ export default function EstudoFluxo() {
             {pu == null ? "sem movimento" : pu === 0.5 ? "Empate" : pu > 0.5 ? `Compradores dominando · ${fmtPct(pu)}` : `Vendedores dominando · ${fmtPct(1 - pu)}`}
           </span>
           <span style={{ fontSize: 12.5, color: T.dim, fontFamily: T.mono }}>diferença {fmtSaldo(ultimo.aa - ultimo.ab)} pts</span>
+          {ultimo.abMov != null && <span style={{ fontSize: 12.5, color: T.dim, fontFamily: T.mono }} title="Gap de abertura: da véspera até o fim do 1º candle. Fica fora da conta.">abertura {fmtAbertura(ultimo)}</span>}
           {ultimo.incompleto && <span style={{ fontSize: 12, color: T.gold }}>dados incompletos</span>}
         </div>
       )}
@@ -492,7 +510,8 @@ export default function EstudoFluxo() {
                 ["VENDEDORES (PTS)", "Soma dos pontos percorridos nos candles de 5 min de baixa"],
                 ["DIFERENÇA", "Compradores − vendedores, em pontos"],
                 ["QUEM DOMINOU", "O lado que percorreu mais pontos e a fatia dele no total"],
-                ["CANDLES ALTA / BAIXA", "Quantos candles de 5 min fecharam em alta e em baixa"],
+                ["CANDLES ALTA / BAIXA", "Quantos candles de 5 min fecharam em alta e em baixa (sem contar o 1º do dia)"],
+                ["ABERTURA", "Quanto o índice andou da véspera até o fim do 1º candle do dia (o gap). Fica fora da conta de compradores x vendedores"],
                 ["VARIAÇÃO DO IBOV", "Fechamento do dia contra o do dia anterior"],
               ].map(([th, dica], i) => (
                 <th key={i} title={dica} style={{ textAlign: i ? "right" : "left", padding: "8px 10px", fontSize: 10.5, letterSpacing: 0.4, color: T.dim, borderBottom: "1px solid " + T.line, fontWeight: 600, whiteSpace: "nowrap", cursor: dica ? "help" : "default" }}>{th}</th>
@@ -511,6 +530,7 @@ export default function EstudoFluxo() {
                     <td style={{ ...td, color: T.text, fontWeight: 700 }}>{fmtSaldo(d.aa - d.ab)}</td>
                     <td style={{ ...td, color: corPct(p), fontWeight: 700 }}>{quemDominou(p)}</td>
                     <td style={{ ...td, color: T.dim }}>{d.na} / {d.nb}</td>
+                    <td style={{ ...td, color: T.dim }}>{fmtAbertura(d)}</td>
                     <td style={{ ...td, color: T.dim }}>{fmtVar(d.vd)}</td>
                   </tr>
                 );
@@ -544,6 +564,12 @@ export default function EstudoFluxo() {
           O pregão é dividido em <b style={{ color: T.mut }}>candles de 5 minutos</b>. Somamos quantos pontos o Ibovespa percorreu
           (da mínima à máxima de cada candle) nos candles de <b style={{ color: T.green }}>alta</b> — o lado dos compradores — e nos
           de <b style={{ color: T.red }}>baixa</b> — o lado dos vendedores. Quem somar mais pontos, dominou o dia.
+        </div>
+        <div>
+          <b style={{ color: T.mut }}>O 1º candle do dia fica de fora.</b> O Ibovespa abre calculado com os preços da véspera e, nos
+          primeiros minutos, salta para os preços do dia conforme as ações abrem. Esse 1º candle costuma ser gigante (às vezes
+          milhares de pontos) e decidiria o dia sozinho. Ele aparece à parte como <b style={{ color: T.mut }}>Abertura</b>, e a conta
+          de compradores x vendedores mede só a disputa durante o pregão.
         </div>
         <div>
           Os números ficam grandes porque somam todo o sobe e desce do dia, não só a distância da máxima à mínima: o que vale é

@@ -5,7 +5,7 @@ delete process.env.BRAPI_TOKEN;
 const mod = await import("../api/_fluxo.js");
 const {
   default: handler, KEY_DIAS, KEY_META, KEY_LOCK, horaBRT, janelaDe, normalizarBarras, saoDe5Min,
-  resumoDoDia, incorporar, coletarFluxo, MIN_BARRAS, MAX_DIAS,
+  resumoDoDia, incorporar, coletarFluxo, MIN_BARRAS, MAX_DIAS, VERSAO,
 } = mod;
 const { cronSweep } = await import("../api/_cron.js");
 
@@ -57,16 +57,33 @@ t("barra real de dia de pânico (−6% em 5 min) NÃO é descartada", () => {
 });
 t("soma a amplitude das compradoras e das vendedoras; neutra fica de fora", () => {
   const barras = N([
+    { date: seg("2026-11-24", "09:55"), open: 100000, high: 100150, low: 100000, close: 100100 },  // abertura: à parte
     { date: seg("2026-11-24", "10:00"), open: 100100, high: 100112, low: 100098, close: 100110 },  // compra, amp 14, corpo 10
     { date: seg("2026-11-24", "10:05"), open: 100110, high: 100111, low: 100101, close: 100104 },  // venda, amp 10, corpo 6
     { date: seg("2026-11-24", "10:35"), open: 100104, high: 100106, low: 100103, close: 100104 },  // neutra, amp 3
     { date: seg("2026-11-24", "10:40"), open: 100104, high: 100109, low: 100104, close: 100108 },  // compra, amp 5, corpo 4
   ]);
   const r = resumoDoDia(barras);
-  eq([r.n, r.na, r.nb, r.nn], [4, 2, 1, 1]);
+  eq([r.n, r.na, r.nb, r.nn], [5, 2, 1, 1]);
   eq([r.aa, r.ab, r.an, r.ca, r.cb], [19, 10, 3, 14, 6]);
-  eq([r.o, r.h, r.l, r.c, r.ini, r.fim], [100100, 100112, 100098, 100108, "10:00", "10:40"]);
+  eq([r.o, r.h, r.l, r.c, r.ini, r.fim], [100000, 100150, 100000, 100108, "09:55", "10:40"]);
   eq(r.jan, { "10:00": [14, 10], "10:30": [5, 0] });
+  eq(r.abertura, { hhmm: "09:55", o: 100000, h: 100150, l: 100000, c: 100100 });
+  eq(r.v, VERSAO);
+});
+t("o 1º candle do dia (gap de abertura) fica fora da conta e vai para 'abertura'", () => {
+  // Abertura gigante (8.000 pts, como em 27/11/2026) seguida de um pregão vendedor.
+  const gap = { date: seg("2026-11-27", "10:00"), open: 175700, high: 183600, low: 175700, close: 183400 };
+  const resto = pregao("2026-11-27", () => "b", { de: 605 });
+  const r = resumoDoDia(N([gap, ...resto]));
+  eq(r.abertura.c - r.abertura.o, 7700);
+  eq([r.na, r.nb], [0, resto.length]);
+  ehVerdade(r.ab > 0 && r.aa === 0, "o dia é vendedor: o gap não decide");
+  eq(r.n, resto.length + 1, "n conta todas as barras (completude)");
+});
+t("dia cortado no começo: a 1ª barra que veio NÃO é tratada como abertura", () => {
+  const r = resumoDoDia(N(pregao("2026-11-24", () => "a", { de: 720 })));
+  eq(r.abertura, null); eq(r.na, r.n);
 });
 t("reconhece barras de 5 min e recusa diário ou 15 min", () => {
   ehVerdade(saoDe5Min(N(pregao("2026-11-24"))));
@@ -80,13 +97,14 @@ secao("fluxo — o que gravar");
 t("dias anteriores são gravados; hoje antes das 18h30 fica como parcial", () => {
   const r = incorporar({}, null, N([...pregao("2026-11-24"), ...pregao("2026-11-25", i => i % 2 ? "b" : "a", { ate: 780 })]), brt("2026-11-25", "18:20"));
   eq(r.novos, 1); eq(Object.keys(r.gravar), ["2026-11-24"]);
-  eq(r.gravar["2026-11-24"].na, 84);
+  eq(r.gravar["2026-11-24"].na, 83, "84 barras: 1 é a abertura");
+  ehVerdade(r.gravar["2026-11-24"].abertura);
   eq(r.parcial.date, "2026-11-25");
 });
 t("depois das 18h30 o dia de hoje é gravado e o parcial some", () => {
   const r = incorporar({}, { date: "2026-11-25", n: 30 }, N(pregao("2026-11-25", i => (i < 50 ? "b" : "a"))), brt("2026-11-25", "19:30"));
   eq(r.parcial, null);
-  eq([r.gravar["2026-11-25"].nb, r.gravar["2026-11-25"].na], [50, 34]);
+  eq([r.gravar["2026-11-25"].nb, r.gravar["2026-11-25"].na], [49, 34]);
   ehFalso(r.gravar["2026-11-25"].incompleto);
 });
 t("parcial de ontem não sobrevive à virada do dia", () => {
@@ -102,6 +120,15 @@ t("um dia gravado nunca encolhe; só uma leitura com MAIS barras regrava", () =>
   const incompleto = { "2026-11-24": resumoDoDia(N(pregao("2026-11-24", () => "a", { ate: 900 }))) };
   const mais = incorporar(incompleto, null, N(pregao("2026-11-24")), brt("2026-11-26", "12:00"));
   eq(mais.regravados, 1); eq(mais.gravar["2026-11-24"].n, 84);
+});
+t("dia gravado com a regra antiga é recalculado com o mesmo nº de barras", () => {
+  const velho = { ...resumoDoDia(N(pregao("2026-11-24"))) }; delete velho.v; delete velho.abertura;
+  const r = incorporar({ "2026-11-24": velho }, null, N(pregao("2026-11-24")), brt("2026-11-26", "12:00"));
+  eq(r.regravados, 1); eq(r.gravar["2026-11-24"].v, VERSAO);
+  const atual = incorporar({ "2026-11-24": r.gravar["2026-11-24"] }, null, N(pregao("2026-11-24")), brt("2026-11-26", "12:00"));
+  eq(atual.gravar, {}, "já na versão atual: não regrava");
+  const menos = incorporar({ "2026-11-24": velho }, null, N(pregao("2026-11-24", () => "a", { ate: 900 })), brt("2026-11-26", "12:00"));
+  eq(menos.gravar, {}, "versão antiga mas leitura com menos barras: não regrava");
 });
 t("dia mais antigo cortado pela janela da fonte não é gravado (mesmo com barra solta antes)", () => {
   const solta = { date: seg("2026-11-17", "16:55"), open: 130000, high: 130050, low: 129950, close: 130010 };

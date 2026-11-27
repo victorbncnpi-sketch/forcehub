@@ -27,7 +27,18 @@
 //   o/h/l/c     abertura, máxima, mínima e fechamento do dia (pelas barras)
 //   ini/fim     horário da primeira e da última barra
 //   jan         janelas de 30 min: { "10:00": [aa, ab], ... }
+//   abertura    o 1º candle do dia, À PARTE: { hhmm, o, h, l, c }
 //   incompleto  true quando faltam barras no começo ou no fim do pregão
+//   v           versão da regra de cálculo (ver VERSAO)
+//
+// O 1º CANDLE FICA FORA DA CONTA. O Ibovespa abre calculado com os preços de
+// fechamento da véspera e, nos primeiros minutos, "salta" para os preços do
+// dia conforme as ações abrem: o 1º candle de 5 min engole o gap inteiro
+// (às vezes milhares de pontos — 10x um candle normal) e decidiria o dia
+// sozinho. Ele é guardado separado e a tela o mostra como "Abertura". As
+// somas de compradores x vendedores medem só a disputa DURANTE o pregão.
+// Só vale quando o dia tem o começo (1ª barra até ABRE_ATE); num dia cortado,
+// a 1ª barra que veio não é a abertura.
 //
 // REGRAS DE GRAVAÇÃO:
 //   • Hoje só é gravado depois das 18h30 (o pregão fecha às 17h/18h e a fonte
@@ -56,6 +67,10 @@ export const JANELA_MIN = 30;           // largura das janelas do mapa por horá
 // circuit breaker da B3 parando o mercado nos 10%, uma barra real não chega lá;
 // um limite menor cortaria justamente as barras dos dias de pânico.)
 export const SALTO_MAX = 0.10;
+// Versão do cálculo do resumo. Dias gravados com versão menor são recalculados
+// quando a fonte ainda os tiver (janela de ~7 dias), mesmo sem barras novas.
+//   1: 1ª versão · 2: 1º candle do dia separado como "abertura"
+export const VERSAO = 2;
 export const MIN_BARRAS = 24;           // dia fechado com menos de 2h de barras não é gravado
 export const ABRE_ATE = "10:10";        // primeira barra depois disso = começo faltando
 export const FECHA_DESDE = "16:45";     // última barra antes disso = fim faltando
@@ -115,20 +130,21 @@ export function saoDe5Min(barras) {
 
 // Resumo de um pregão a partir das barras dele (já em ordem).
 export function resumoDoDia(barras) {
-  const r = { n: 0, na: 0, nb: 0, nn: 0, aa: 0, ab: 0, an: 0, ca: 0, cb: 0, o: null, h: null, l: null, c: null, ini: null, fim: null, jan: {} };
-  for (const b of barras) {
+  const r = { v: VERSAO, n: 0, na: 0, nb: 0, nn: 0, aa: 0, ab: 0, an: 0, ca: 0, cb: 0, o: null, h: null, l: null, c: null, ini: null, fim: null, jan: {}, abertura: null };
+  const temAbertura = barras.length > 1 && barras[0].hhmm <= ABRE_ATE;
+  barras.forEach((b, i) => {
+    if (r.o == null) { r.o = b.o; r.ini = b.hhmm; }
+    r.n++; r.c = b.c; r.fim = b.hhmm;
+    r.h = r.h == null ? b.h : Math.max(r.h, b.h);
+    r.l = r.l == null ? b.l : Math.min(r.l, b.l);
+    if (i === 0 && temAbertura) { r.abertura = { hhmm: b.hhmm, o: r2(b.o), h: r2(b.h), l: r2(b.l), c: r2(b.c) }; return; }
     const amp = b.h - b.l;
     const k = janelaDe(b.hhmm);
     const j = r.jan[k] || (r.jan[k] = [0, 0]);
-    r.n++;
     if (b.c > b.o) { r.na++; r.aa += amp; r.ca += b.c - b.o; j[0] += amp; }
     else if (b.c < b.o) { r.nb++; r.ab += amp; r.cb += b.o - b.c; j[1] += amp; }
     else { r.nn++; r.an += amp; }
-    if (r.o == null) { r.o = b.o; r.ini = b.hhmm; }
-    r.c = b.c; r.fim = b.hhmm;
-    r.h = r.h == null ? b.h : Math.max(r.h, b.h);
-    r.l = r.l == null ? b.l : Math.min(r.l, b.l);
-  }
+  });
   for (const k of ["aa", "ab", "an", "ca", "cb", "o", "h", "l", "c"]) if (r[k] != null) r[k] = r2(r[k]);
   for (const k of Object.keys(r.jan)) r.jan[k] = r.jan[k].map(r2);
   return r;
@@ -162,7 +178,9 @@ export function incorporar(dias, parcialAtual, barras, agora = new Date()) {
     if (res.ini > ABRE_ATE || res.fim < FECHA_DESDE) res.incompleto = true;
     const atual = dias[data];
     if (!atual) { out.gravar[data] = res; out.novos++; }
-    else if (res.n > (atual.n || 0)) { out.gravar[data] = res; out.regravados++; }
+    // Regrava com MAIS barras; ou com as mesmas, se o dia foi calculado por
+    // uma regra mais antiga (ver VERSAO). Nunca com menos.
+    else if (res.n > (atual.n || 0) || ((atual.v || 1) < VERSAO && res.n >= (atual.n || 0))) { out.gravar[data] = res; out.regravados++; }
   }
   // O parcial guardado só vale enquanto for o de hoje e o dia não tiver fechado.
   if (!out.parcial && parcialAtual && parcialAtual.date === hoje && !fechouHoje && !dias[hoje]) out.parcial = parcialAtual;
