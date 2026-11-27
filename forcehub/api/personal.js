@@ -18,7 +18,7 @@
 // quem lê não é da equipe — ver `paraAluno()`. É a única informação do hub com
 // essa restrição, e ela é aplicada aqui, no servidor, não na tela.
 import { getRedis } from "./_redis";
-import { getSession, sessionCan, isStaff, getUsers } from "./_auth";
+import { getSession, sessionCan, isStaff, getUsers, saveUsers, setUserPassword, generatePassword, DEFAULT_CLIENT_PERMS } from "./_auth";
 import {
   lerCiclo, salvarCiclo, lerEnvios, salvarEnvios, lerIndice, indiceAdd, indiceDel,
   lerTags, sanitizeTag, aprenderTags, sanitizePlano, sanitizeDiagnostico, sanitizeFeedback,
@@ -30,7 +30,7 @@ import {
   consolidaCiclo, alertasDoAluno, mapaDeTags, camposCalculados, avisosDoPlano, projecaoRecalibrada,
 } from "./_pt-regras";
 import { dadosParaIA, gerarDiagnosticoIA, limparTexto, estadoInicial, dadosDoDiaParaIA, gerarFeedbackIA } from "./_pt-ia";
-import { montarDemo, camposQueFaltam, ehAlunoDeTeste } from "./_pt-demo";
+import { montarDemo, camposQueFaltam, ehAlunoDeTeste, PLANO_VITRINE, DIAG_VITRINE } from "./_pt-demo";
 
 const erro = (res, code, msg) => res.status(code).json({ ok: false, error: msg });
 
@@ -73,6 +73,42 @@ async function montarJornada(redis, user, staff) {
       ? { texto: ciclo.diagIA.publicado.texto, em: ciclo.diagIA.publicado.em } : null,
     hoje,
   };
+}
+
+// Troca os envios de um aluno de teste por 12 pregões fictícios (montados a
+// partir do plano vigente). Se o plano não tiver horário/setups/limite,
+// publica uma versão que os completa — senão parte dos alertas não aparece.
+async function aplicarDemo(redis, alvo, ciclo) {
+  const hoje = hojeISO();
+  let planos = [...ciclo.planos];
+  const vigente = planoVigenteEm(planos, hoje);
+  const falta = camposQueFaltam(vigente);
+  const primeiroDia = montarDemo(vigente, hoje)[0].data;
+  let completou = false;
+  if (Object.keys(falta).length) {
+    if (falta.prejuizoDiarioLimite === null) {
+      const risco = (Number(vigente.pontosStop) || 100) * (Number(vigente.contratos) || 1) * (Number(vigente.valorPonto) || 0.2);
+      falta.prejuizoDiarioLimite = Math.round(risco * 2 * 100) / 100;
+    }
+    planos = [...planos, sanitizePlano({ ...vigente, ...falta, vigenciaInicio: primeiroDia, motivo: "Dados fictícios: completa horário, setups e limite diário para a demonstração" }, planos.length + 1, vigente)];
+    completou = true;
+  }
+  // O plano inicial passa a valer desde o primeiro dia fictício.
+  if (planos[0] && String(planos[0].vigenciaInicio || "") > primeiroDia) planos[0] = { ...planos[0], vigenciaInicio: primeiroDia };
+  const plano = planoVigenteEm(planos, hoje);
+  const antigos = await lerEnvios(redis, alvo);
+  await Promise.all(antigos.flatMap(e => ["relatorio", "print"].map(sf => redis.del(kImg(alvo, e.id + "-" + sf)))));
+  const d = ciclo.diagnostico || {};
+  const novoCiclo = await salvarCiclo(redis, alvo, {
+    ...ciclo, planos, status: "ativo",
+    inicio: !ciclo.inicio || ciclo.inicio > primeiroDia ? primeiroDia : ciclo.inicio, fim: null,
+    diagnostico: sanitizeDiagnostico({ ...d,
+      capitalOperacional: d.capitalOperacional || DIAG_VITRINE.capitalOperacional, prejuizoPassado: d.prejuizoPassado || DIAG_VITRINE.prejuizoPassado,
+      experiencia: d.experiencia || DIAG_VITRINE.experiencia, resultadoHistorico: d.resultadoHistorico || DIAG_VITRINE.resultadoHistorico }),
+  });
+  const envios = montarDemo(plano, hoje).map(e => ({ ...e, operacoes: sanitizeOperacoes(e.operacoes, plano.contratos) }));
+  await salvarEnvios(redis, alvo, reanalisar(novoCiclo, envios));
+  return { dias: envios.length, substituidos: antigos.length, planoCompletado: completou };
 }
 
 export default async function handler(req, res) {
@@ -263,36 +299,39 @@ export default async function handler(req, res) {
       if (!ehAlunoDeTeste(ciclo.nome, alvo, users[alvo] && users[alvo].name)) {
         return erro(res, 403, "Dados fictícios só podem ser gerados para alunos de teste (com “Teste” no nome).");
       }
+      if (!planoVigenteEm(ciclo.planos, hojeISO())) return erro(res, 409, "Defina o plano na Sessão Zero antes de gerar os dados.");
+      const r2 = await aplicarDemo(redis, alvo, ciclo);
+      return res.status(200).json({ ok: true, ...r2 });
+    }
+
+    // ── Criar um aluno de demonstração do zero ──────────────────────────────
+    // Conta de login (cliente, expira em 30 dias) + ciclo com o plano vitrine
+    // (parcial, meta diária, margem) + 12 pregões fictícios. Devolve o login e
+    // a senha para a equipe entrar como o aluno na apresentação.
+    if (action === "demo-novo") {
+      const r = soStaff(); if (r) return r;
+      const users = await getUsers();
+      let n = 1;
+      while (users["teste.demo" + n] && n < 500) n++;
+      const user = "teste.demo" + n;
+      if (users[user]) return erro(res, 409, "Não consegui escolher um login livre para o aluno de demonstração.");
+      const nome = (txt(body.nome, 60) || "Aluno Demonstração " + n).replace(/teste/ig, "").trim() + " (Teste)";
+      const senha = generatePassword(8);
+      const expira = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+      const u = { user, name: nome, email: null, role: "client", expiry: expira, createdAt: Date.now(),
+        perms: [...new Set([...DEFAULT_CLIENT_PERMS, "personal"])], demo: true };
+      setUserPassword(u, senha);
+      users[user] = u;
+      await saveUsers(users);
       const hoje = hojeISO();
-      let planos = [...ciclo.planos];
-      const vigente = planoVigenteEm(planos, hoje);
-      if (!vigente) return erro(res, 409, "Defina o plano na Sessão Zero antes de gerar os dados.");
-      const falta = camposQueFaltam(vigente);
-      const primeiroDia = montarDemo(vigente, hoje)[0].data;
-      let completou = false;
-      if (Object.keys(falta).length) {
-        if (falta.prejuizoDiarioLimite === null) {
-          const risco = (Number(vigente.pontosStop) || 100) * (Number(vigente.contratos) || 1) * (Number(vigente.valorPonto) || 0.2);
-          falta.prejuizoDiarioLimite = Math.round(risco * 2 * 100) / 100;
-        }
-        planos = [...planos, sanitizePlano({ ...vigente, ...falta, vigenciaInicio: primeiroDia, motivo: "Dados fictícios: completa horário, setups e limite diário para a demonstração" }, planos.length + 1, vigente)];
-        completou = true;
-      }
-      const plano = planoVigenteEm(planos, hoje);
-      const antigos = await lerEnvios(redis, alvo);
-      await Promise.all(antigos.flatMap(e => ["relatorio", "print"].map(sf => redis.del(kImg(alvo, e.id + "-" + sf)))));
-      const d = ciclo.diagnostico || {};
-      const novoCiclo = await salvarCiclo(redis, alvo, {
-        ...ciclo, planos, status: "ativo",
-        inicio: !ciclo.inicio || ciclo.inicio > primeiroDia ? primeiroDia : ciclo.inicio, fim: null,
-        diagnostico: sanitizeDiagnostico({ ...d,
-          capitalOperacional: d.capitalOperacional || 15000, prejuizoPassado: d.prejuizoPassado || 12000,
-          experiencia: d.experiencia || "1 ano e meio (fictício)",
-          resultadoHistorico: d.resultadoHistorico || "Fictício: operava sem plano, alternando semanas boas e quedas grandes depois de aumentar a mão." }),
+      const ciclo = await salvarCiclo(redis, user, {
+        user, nome, contato: "", status: "ativo", inicio: hoje, fim: null, diasPrevistos: 30,
+        diagnostico: sanitizeDiagnostico(DIAG_VITRINE), notas: "Aluno de demonstração (dados fictícios).",
+        planos: [sanitizePlano({ ...PLANO_VITRINE, vigenciaInicio: hoje }, 1)], criadoEm: Date.now(),
       });
-      const envios = montarDemo(plano, hoje).map(e => ({ ...e, operacoes: sanitizeOperacoes(e.operacoes, plano.contratos) }));
-      await salvarEnvios(redis, alvo, reanalisar(novoCiclo, envios));
-      return res.status(200).json({ ok: true, dias: envios.length, substituidos: antigos.length, planoCompletado: completou });
+      await indiceAdd(redis, user);
+      const r2 = await aplicarDemo(redis, user, ciclo);
+      return res.status(200).json({ ok: true, user, nome, senha, expira, ...r2 });
     }
 
     if (action === "notas") {

@@ -2204,6 +2204,35 @@ const piorNivel = (quadro) => {
   return (quadro || []).reduce((pior, l) => (ordem[l.status] || 0) > (ordem[pior] || 0) ? l.status : pior, "neutro");
 };
 
+// Janela que aparece depois de criar o aluno de demonstração: o login e a
+// senha (para entrar como o aluno na apresentação) e o atalho para a ficha.
+function DemoCriado({ d, onFechar, onAbrir }) {
+  const [copiado, setCopiado] = useState(false);
+  const texto = `Login: ${d.user}\nSenha: ${d.senha}`;
+  const copiar = async () => { try { await navigator.clipboard.writeText(texto); setCopiado(true); setTimeout(() => setCopiado(false), 2000); } catch (e) { window.prompt("Copie os dados de acesso:", texto); } };
+  return (
+    <Modal title="🧪 Aluno de demonstração criado" onClose={onFechar} width={520}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ fontSize: 14, color: T.text, lineHeight: 1.6 }}>
+          <b>{d.nome}</b> já tem plano (parcial, meta diária e margem), {d.dias} pregões fictícios, feedbacks e alertas.
+        </div>
+        <Card style={{ padding: "12px 14px", background: T.inset, fontFamily: T.mono, fontSize: 14, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div><span style={{ color: T.dim }}>Login </span><b style={{ color: T.gold }}>{d.user}</b></div>
+          <div><span style={{ color: T.dim }}>Senha </span><b style={{ color: T.gold }}>{d.senha}</b></div>
+          <div style={{ fontSize: 11.5, color: T.dim, fontFamily: T.sans || "inherit" }}>Conta válida até {d.expira ? new Date(d.expira + "T12:00:00").toLocaleDateString("pt-BR") : "—"}. A senha também fica visível em Clientes.</div>
+        </Card>
+        <div style={{ fontSize: 12.5, color: T.mut, lineHeight: 1.6 }}>
+          Para mostrar a tela do aluno, entre com esse login numa janela anônima. Na ficha, a aba Diagnóstico tem o “✨ Gerar com IA”, e a fila do dia tem 3 dias esperando feedback.
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+          <Button variant="ghost" size="sm" onClick={copiar}>{copiado ? "✓ Copiado" : "Copiar login e senha"}</Button>
+          <Button size="sm" onClick={onAbrir}>Abrir a ficha →</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function PersonalMentor({ session }) {
   const [dados, setDados] = useState(null);
   const [tags, setTags] = useState([]);
@@ -2213,6 +2242,20 @@ function PersonalMentor({ session }) {
   const [vista, setVista] = useState(null);       // { tipo, user, envioId }
   const [jornada, setJornada] = useState(null);
   const [ajustando, setAjustando] = useState(false);
+  // Aluno de demonstração: cria conta + ciclo vitrine + pregões fictícios.
+  const [criandoDemo, setCriandoDemo] = useState(false);
+  const [demoCriado, setDemoCriado] = useState(null);
+  const criarDemo = async () => {
+    if (!(await confirmDialog({
+      title: "Criar um aluno de demonstração?",
+      message: "Cria uma conta de aluno fictícia (login e senha, válida por 30 dias) com um plano de 5 contratos — 2 na parcial e 3 no alvo final, meta diária de R$ 300 — e 12 pregões fictícios com feedbacks e alertas. Serve para apresentar o Personal Trader; dá para apagar o ciclo e a conta depois.",
+      confirmLabel: "Criar aluno de demonstração",
+    }))) return;
+    setCriandoDemo(true);
+    try { const j = await api.post("/api/personal", { action: "demo-novo" }); await carregar(); setDemoCriado(j); }
+    catch (e) { await confirmDialog({ title: "Não deu certo", message: e.message, confirmLabel: "Ok" }); }
+    setCriandoDemo(false);
+  };
 
   const carregar = async () => {
     try {
@@ -2291,11 +2334,18 @@ function PersonalMentor({ session }) {
           <b style={{ color: T.gold }}> {fila.length}</b> aguardando análise
           {semEnvio.length > 0 && <> · <b style={{ color: T.red }}>{semEnvio.length}</b> sem enviar há 7+ dias</>}
         </div>
-        <Button size="sm" onClick={() => setVista({ tipo: "zero", user: null })} disabled={!disponiveis.length}
-          title={disponiveis.length ? "" : "Todos os clientes já têm ciclo. Crie a conta em Clientes primeiro."}>
-          + Nova Sessão Zero
-        </Button>
+        <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Button variant="ghost" size="sm" onClick={criarDemo} disabled={criandoDemo}
+            title="Cria um aluno fictício com login, plano com parcial e meta diária e 12 pregões — para apresentar o Personal Trader">
+            {criandoDemo ? <><Spinner size={13} /> Criando…</> : "🧪 Aluno de demonstração"}
+          </Button>
+          <Button size="sm" onClick={() => setVista({ tipo: "zero", user: null })} disabled={!disponiveis.length}
+            title={disponiveis.length ? "" : "Todos os clientes já têm ciclo. Crie a conta em Clientes primeiro."}>
+            + Nova Sessão Zero
+          </Button>
+        </span>
       </Card>
+      {demoCriado && <DemoCriado d={demoCriado} onFechar={() => setDemoCriado(null)} onAbrir={() => { const u = demoCriado.user; setDemoCriado(null); abrir(u, "ficha"); }} />}
 
       <Tabs items={abas} value={aba} onChange={setAba} />
 

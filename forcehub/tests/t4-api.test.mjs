@@ -526,6 +526,46 @@ await ta("devolve o texto, leva as tags marcadas ao prompt e NÃO grava nem publ
   eq(e.feedback, null, "o rascunho não pode virar feedback sozinho"); eq(e.status, "aguardando");
 });
 
+secao("ALUNO DE DEMONSTRAÇÃO — criado do zero para apresentar as novidades");
+await ta("só a equipe cria", async () => {
+  const ctx = await ambiente();
+  eq((await post(ctx, ALUNO, { action: "demo-novo" })).status, 403);
+});
+await ta("cria login (cliente, expira em 30 dias), ciclo com plano vitrine e 12 pregões", async () => {
+  const ctx = await ambiente();
+  const r = await post(ctx, MENTOR, { action: "demo-novo" });
+  eq(r.status, 200); eq(r.body.user, "teste.demo1"); contem(r.body.nome, "(Teste)"); eq(r.body.dias, 12);
+  ehVerdade(r.body.senha.length >= 8, "senha gerada");
+  const u = globalThis.__USERS__["teste.demo1"];
+  eq(u.role, "client"); ehVerdade(u.perms.includes("personal")); ehVerdade(u.demo);
+  ehVerdade(u.pass && u.pass.includes(":"), "senha guardada como hash");
+  const dias = Math.round((Date.parse(u.expiry) - Date.parse(new Date().toISOString().slice(0, 10))) / 864e5);
+  ehVerdade(dias >= 29 && dias <= 31, "expira em ~30 dias (veio " + dias + ")");
+  const sess = { user: "teste.demo1", name: r.body.nome, role: "client", perms: u.perms };
+  const j = (await chamar(handler, { method: "GET", session: sess, users: globalThis.__USERS__, redis: ctx.redis })).body;
+  eq(j.envios.length, 12);
+  eq(j.plano.fazParcial, true); eq(j.plano.contratosParcial, 2); eq(j.plano.ganhoDiarioAlvo, 300);
+  eq(j.calculados.expectativaDiaria, 370); eq(j.calculados.gorduraDiaria, 70);
+  eq(j.projecao.meta.gorduraDia, 70);
+  ehFalso("diagnostico" in j.ciclo, "margem e prejuízo passado continuam só com a equipe");
+  const tipos = j.alertas.map(a => a.tipo);
+  for (const t of ["fora_de_horario", "perda_acima_stop", "contratos_acima", "overtrading", "mao_apos_perda", "reentrada_impulso",
+    "saiu_antes_do_alvo", "excesso_operacoes", "setup_nao_autorizado", "limite_repetido", "dias_negativos", "sequencia_limpa"])
+    ehVerdade(tipos.includes(t), "faltou " + t + " (veio " + tipos.join(",") + ")");
+  ehVerdade(j.envios.some(e => e.dia.atingiuAlvo), "um dia bate a meta");
+  const m = (await get(ctx, MENTOR, { user: "teste.demo1" })).body;
+  eq(m.ciclo.diagnostico.capitalOperacional, 7500);
+  eq((await get(ctx, MENTOR, { fn: "alunos" })).body.alunos.some(a => a.user === "teste.demo1"), true);
+});
+await ta("criar de novo escolhe o próximo login livre e aceita um nome", async () => {
+  const ctx = await ambiente();
+  await post(ctx, MENTOR, { action: "demo-novo" });
+  const r = await post(ctx, MENTOR, { action: "demo-novo", nome: "Maria Teste" });
+  eq(r.body.user, "teste.demo2"); eq(r.body.nome, "Maria (Teste)");
+  // e o botão da ficha funciona nele também (é aluno de teste)
+  eq((await post(ctx, MENTOR, { action: "demo" }, { user: "teste.demo2" })).status, 200);
+});
+
 console.log("");
 process.exit(resumo() ? 1 : 0);
 })();

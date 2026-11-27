@@ -11,7 +11,28 @@
 // Assim cada alerta, o Quadro, a fila do mentor e o relatório têm o que
 // mostrar. Pura: recebe o plano e a data de hoje, devolve os envios.
 
+import { camposCalculados } from "./_pt-regras";
+
 const r2 = (v) => Math.round(v * 100) / 100;
+
+// Plano "vitrine" do aluno de demonstração: mostra parcial, meta diária,
+// gordura e margem de uma vez. 5 contratos (2 na parcial em 100 pts, 3 no
+// alvo final em 250), stop 100, 5 operações/dia com 60% de acerto: a
+// matemática dá R$ 370/dia contra a meta de R$ 300 → R$ 70 de gordura.
+export const PLANO_VITRINE = {
+  ativo: "WIN", valorPonto: 0.2, pontosAlvo: 250, pontosStop: 100, contratos: 5,
+  fazParcial: true, contratosParcial: 2, pontosParcial: 100,
+  ganhoDiarioAlvo: 300, prejuizoDiarioLimite: 300, metaMensal: 6000, diasPrevistosOperando: 20,
+  operacoesDia: 5, winRateAlvo: 0.6, horaInicio: "09:00", horaFim: "17:00",
+  setups: ["Rompimento", "Pullback na média"],
+  motivo: "Plano de demonstração (Sessão Zero fictícia)",
+};
+export const DIAG_VITRINE = {
+  capitalOperacional: 7500, prejuizoPassado: 12000, outraRenda: true,
+  experiencia: "1 ano e meio (fictício)",
+  resultadoHistorico: "Fictício: operava sem plano, alternando semanas boas e quedas grandes depois de aumentar a mão.",
+  observacoes: "Aluno de demonstração — dados fictícios para apresentar o Personal Trader.",
+};
 const pos = (v) => { const n = Number(v); return isFinite(n) && n > 0 ? n : null; };
 export const ehAlunoDeTeste = (...nomes) => nomes.some(n => /teste/i.test(String(n || "")));
 
@@ -43,7 +64,9 @@ export function montarDemo(plano, hojeISO) {
   const p = plano || {};
   const vp = pos(p.valorPonto) || 0.2;
   const c = Math.round(pos(p.contratos) || 1);
-  const A = pos(p.pontosAlvo) || 150, S = pos(p.pontosStop) || 100;
+  // Operação que "deu certo" realiza o alvo médio do plano — com parcial, é a
+  // média ponderada das duas pernas (o que o Quadro usa como referência).
+  const A = pos(camposCalculados(p).alvoMedioPontos) || pos(p.pontosAlvo) || 150, S = pos(p.pontosStop) || 100;
   const risco = S * c * vp;
   const L = pos(p.prejuizoDiarioLimite) || r2(risco * 2);
   const N = Math.round(pos(p.operacoesDia) || 4);
