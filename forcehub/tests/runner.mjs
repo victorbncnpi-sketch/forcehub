@@ -28,7 +28,11 @@ export function fakeRedis() {
     get: async k => { stats.get++; return db.has(k) ? JSON.parse(db.get(k)) : null; },
     // Como o Upstash: "OK" quando grava; com { nx: true }, null se a chave já existe.
     set: async (k, v, o) => { stats.set++; if (o && o.nx && db.has(k)) return null; db.set(k, JSON.stringify(v)); return "OK"; },
-    del: async k => { stats.del++; db.delete(k); } };
+    del: async k => { stats.del++; db.delete(k); },
+    // Hash, como o Upstash: hset(k, {campo: valor}), hgetall -> objeto ou null.
+    hset: async (k, obj) => { stats.set++; const h = db.has(k) ? JSON.parse(db.get(k)) : {}; Object.assign(h, JSON.parse(JSON.stringify(obj))); db.set(k, JSON.stringify(h)); return Object.keys(obj).length; },
+    hgetall: async k => { stats.get++; if (!db.has(k)) return null; const h = JSON.parse(db.get(k)); return Object.keys(h).length ? h : null; },
+    hdel: async (k, ...campos) => { stats.del++; if (!db.has(k)) return 0; const h = JSON.parse(db.get(k)); let n = 0; for (const c of campos) if (c in h) { delete h[c]; n++; } db.set(k, JSON.stringify(h)); return n; } };
 }
 // req/res falsos no formato que a Vercel entrega.
 export function chamar(handler, { method = "GET", query = {}, body = null, session = null, users = null, redis = null } = {}) {

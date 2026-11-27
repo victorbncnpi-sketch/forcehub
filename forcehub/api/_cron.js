@@ -6,7 +6,8 @@
 //   2) as posições aceitas de cada usuário -> idem;
 //   3) a carteira própria de cada usuário  -> marcação EOD das opções +
 //      encerramento automático por alvo/stop (ações e opções);
-//   4) o Fechamento do dia do Panorama     -> gerado uma vez por pregão.
+//   4) o Fechamento do dia do Panorama     -> gerado uma vez por pregão;
+//   5) os Estudos (amplitude e força compradora x vendedora do IBOV).
 //
 // A detecção reaproveita as MESMAS funções usadas no GET das telas, cada uma com
 // sua trava por escopo — então cron e navegação cooperam (nada roda em dobro).
@@ -25,17 +26,6 @@ const asArr = (d) => Array.isArray(d) ? d : (Array.isArray(d && d.posicoes) ? d.
 export async function cronSweep(redis) {
   const out = { recs: false, users: 0, pos: 0, own: 0, errors: [] };
   if (!redis) return out;
-
-  // 0) Estudos: acrescenta o pregão do dia à série histórica de amplitude
-  // (WIN x IBOV). É o que faz a série crescer atravessando as rolagens de
-  // contrato — ver o cabeçalho de _estudos.js.
-  try { out.estudos = await coletarAmplitude(redis, { force: true }); }
-  catch (e) { out.errors.push("estudos:" + (e && e.message || e)); }
-  // Força compradora x vendedora do IBOV (barras de 5 min): a fonte só guarda
-  // ~7 dias de intradiário, então o resumo de cada pregão é gravado aqui. A
-  // cron das 13h30 deixa o dia como parcial; a das 19h30 grava o dia fechado.
-  try { out.fluxo = await coletarFluxo(redis, { force: true }); }
-  catch (e) { out.errors.push("fluxo:" + (e && e.message || e)); }
 
   // 1) Recomendações compartilhadas (carteira do analista).
   try {
@@ -80,6 +70,23 @@ export async function cronSweep(redis) {
     out.fechamento = f.fechamento ? { data: f.fechamento.data, completo: !!f.fechamento.completo } : null;
     if (f.erro) out.errors.push("fechamento:" + f.erro);
   } catch (e) { out.errors.push("fechamento:" + (e && e.message || e)); }
+
+  // 5) Estudos, por último: dependem de fontes externas lentas e não podem
+  // atrasar as varreduras de posições acima.
+  //   • Amplitude (WIN x IBOV): acrescenta o pregão do dia à série histórica —
+  //     é o que a faz atravessar as rolagens de contrato (ver _estudos.js).
+  //   • Força compradora x vendedora do IBOV (barras de 5 min): a fonte só
+  //     guarda ~7 dias de intradiário, então o resumo de cada pregão é gravado
+  //     aqui. A cron das 13h30 deixa o dia como parcial; a das 19h30 grava o
+  //     dia fechado (e recupera qualquer dia perdido da última semana).
+  try { out.estudos = await coletarAmplitude(redis, { force: true }); }
+  catch (e) { out.errors.push("estudos:" + (e && e.message || e)); }
+  try {
+    const f = await coletarFluxo(redis, { force: true });
+    delete f.estado;
+    out.fluxo = f;
+    if (f.ok === false) out.errors.push("fluxo:" + f.error);
+  } catch (e) { out.errors.push("fluxo:" + (e && e.message || e)); }
 
   return out;
 }

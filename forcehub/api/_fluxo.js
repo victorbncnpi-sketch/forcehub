@@ -9,33 +9,56 @@
 //
 // FONTE: brapi /api/quote/^BVSP?interval=5m (plano Pro). A brapi só serve o
 // intradiário dos últimos ~7 dias — por isso guardamos o resumo de cada pregão
-// no Redis e a série cresce dia a dia (a cron roda 13h30 e 19h30 de Brasília).
-// Os futuros (WIN/WDO) não têm intradiário na brapi; por ora o estudo é só do
-// índice à vista.
+// e a série cresce dia a dia (a cron roda 13h30 e 19h30 de Brasília). O
+// histórico NÃO pode ser refeito a partir da fonte: perder um dia é para sempre.
+// Daí as regras de gravação abaixo, mais defensivas que as do Estudo 1.
 //
-// O QUE FICA GUARDADO por pregão (nada de barra a barra — cabe anos numa chave):
+// ARMAZENAMENTO (Redis):
+//   KEY_DIAS  hash  data -> resumo do pregão. Cada coleta grava só os campos
+//             (dias) que mudaram: nunca reescreve o histórico inteiro, então
+//             uma leitura que falhe ou uma coleta concorrente não apagam dias.
+//   KEY_META  { parcial, updatedAt, tentativa } — pequeno.
+//   KEY_LOCK  trava de coleta (SET NX): uma coleta por vez (cron x telas).
+//
+// O resumo de cada pregão:
 //   n/na/nb/nn  nº de barras: total, compradoras, vendedoras, neutras
 //   aa/ab/an    soma das amplitudes (pts) de cada grupo
 //   ca/cb       soma dos corpos (|fechamento − abertura|) das compradoras/vendedoras
 //   o/h/l/c     abertura, máxima, mínima e fechamento do dia (pelas barras)
 //   ini/fim     horário da primeira e da última barra
 //   jan         janelas de 30 min: { "10:00": [aa, ab], ... }
+//   incompleto  true quando faltam barras no começo ou no fim do pregão
 //
-// REGRA DE ESCRITA: um dia só é gravado depois de fechado (dia anterior, ou hoje
-// a partir das 18h). Antes disso ele vai para `parcial`, que a tela mostra como
-// "em andamento" e não entra nas estatísticas. Um dia já gravado só é regravado
-// por uma leitura com pelo menos o mesmo número de barras — nunca encolhe.
+// REGRAS DE GRAVAÇÃO:
+//   • Hoje só é gravado depois das 18h30 (o pregão fecha às 17h/18h e a fonte
+//     tem atraso). Antes disso vai para `parcial`, que a tela mostra como "em
+//     andamento" e não entra nas estatísticas.
+//   • Um dia já gravado só é regravado por uma leitura com MAIS barras.
+//   • Se a leitura do banco falhar, a coleta para sem gravar nada.
+//   • A fonte tem de devolver barras de 5 min de verdade (checa o espaçamento);
+//     se devolver diário ou outro intervalo, a coleta falha com aviso.
 import { getRedis } from "./_redis";
 
-const BRAPI_TOKEN = process.env.BRAPI_TOKEN || "";
-export const KEY = "forcehub:estudos:fluxo-ibov";
-const MAX_DIAS = 500;                   // ~2 anos de pregões
+const token = () => process.env.BRAPI_TOKEN || "";
+export const KEY_DIAS = "forcehub:estudos:fluxo-ibov:dias";
+export const KEY_META = "forcehub:estudos:fluxo-ibov:meta";
+export const KEY_LOCK = "forcehub:estudos:fluxo-ibov:lock";
+const KEY_ANTIGO = "forcehub:estudos:fluxo-ibov";  // formato da 1ª versão (um objeto só)
+export const MAX_DIAS = 500;            // ~2 anos de pregões
 const FRESH_MS = 20 * 60 * 1000;        // recoleta no máximo a cada 20 min
 const REFRESH_MIN_MS = 60 * 1000;       // "Atualizar" manual: no máximo 1x/min
-export const FECHADO_APOS = "18:00";    // a partir daqui o pregão de hoje conta como fechado
+const LOCK_MS = 60 * 1000;
+const TIMEOUT_MS = 8000;                // por requisição à brapi
+const ORCAMENTO_MS = 20000;             // somando todas as tentativas de range
+export const FECHADO_APOS = "18:30";    // a partir daqui o pregão de hoje conta como fechado
 export const JANELA_MIN = 30;           // largura das janelas do mapa por horário
-export const SALTO_MAX = 0.03;          // barra de 5 min com amplitude > 3% do preço = dado ruim
+// Barra de 5 min com amplitude acima de 10% do preço = dado corrompido. (Com o
+// circuit breaker da B3 parando o mercado nos 10%, uma barra real não chega lá;
+// um limite menor cortaria justamente as barras dos dias de pânico.)
+export const SALTO_MAX = 0.10;
 export const MIN_BARRAS = 24;           // dia fechado com menos de 2h de barras não é gravado
+export const ABRE_ATE = "10:10";        // primeira barra depois disso = começo faltando
+export const FECHA_DESDE = "16:45";     // última barra antes disso = fim faltando
 const RANGES = ["7d", "5d", "2d", "1d"]; // do mais longo ao mais curto que a fonte aceitar
 
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -79,12 +102,24 @@ export function normalizarBarras(hist) {
   return [...vistos.values()].sort((a, b) => a.ms - b.ms);
 }
 
+// As barras são mesmo de 5 min? Mediana do espaçamento entre barras seguidas
+// do mesmo dia entre 4 e 6 min. (Diário dá 1 barra por dia: sem pares.)
+export function saoDe5Min(barras) {
+  const gaps = [];
+  for (let i = 1; i < barras.length; i++) if (barras[i].data === barras[i - 1].data) gaps.push(barras[i].ms - barras[i - 1].ms);
+  if (gaps.length < 5) return false;
+  gaps.sort((a, b) => a - b);
+  const med = gaps[Math.floor(gaps.length / 2)];
+  return med >= 240000 && med <= 360000;
+}
+
 // Resumo de um pregão a partir das barras dele (já em ordem).
 export function resumoDoDia(barras) {
   const r = { n: 0, na: 0, nb: 0, nn: 0, aa: 0, ab: 0, an: 0, ca: 0, cb: 0, o: null, h: null, l: null, c: null, ini: null, fim: null, jan: {} };
   for (const b of barras) {
     const amp = b.h - b.l;
-    const j = r.jan[janelaDe(b.hhmm)] || (r.jan[janelaDe(b.hhmm)] = [0, 0]);
+    const k = janelaDe(b.hhmm);
+    const j = r.jan[k] || (r.jan[k] = [0, 0]);
     r.n++;
     if (b.c > b.o) { r.na++; r.aa += amp; r.ca += b.c - b.o; j[0] += amp; }
     else if (b.c < b.o) { r.nb++; r.ab += amp; r.cb += b.o - b.c; j[1] += amp; }
@@ -105,84 +140,167 @@ export function agruparPorDia(barras) {
   return dias;
 }
 
-async function buscarBarras5m() {
-  if (!BRAPI_TOKEN) throw new Error("BRAPI_TOKEN ausente");
-  let ultimoErro = null;
-  for (const range of RANGES) {
-    try {
-      const r = await fetch(`https://brapi.dev/api/quote/%5EBVSP?range=${range}&interval=5m&token=${BRAPI_TOKEN}`, { headers: { accept: "application/json" } });
-      if (!r.ok) { ultimoErro = new Error("brapi " + r.status + " (range " + range + ")"); continue; }
-      const j = await r.json();
-      const barras = normalizarBarras(j && j.results && j.results[0] && j.results[0].historicalDataPrice);
-      if (barras.length) return { barras, range };
-      ultimoErro = new Error("brapi sem barras de 5 min (range " + range + ")");
-    } catch (e) { ultimoErro = e; }
-  }
-  throw ultimoErro || new Error("brapi indisponível");
-}
-
-async function ler(redis) {
-  try { const s = await redis.get(KEY); if (s && typeof s === "object") return { dias: s.dias || {}, parcial: s.parcial || null, updatedAt: s.updatedAt || 0, tentativa: s.tentativa || 0 }; }
-  catch (_) {}
-  return { dias: {}, parcial: null, updatedAt: 0, tentativa: 0 };
-}
-
-// Junta as barras recém-baixadas ao acumulado. Função pura (testável): muda
-// `store` e devolve o que fez.
-export function incorporar(store, barras, agora = new Date()) {
+// Decide o que gravar a partir das barras recém-baixadas. Função pura: não muda
+// `dias` (o que já está no banco); devolve `gravar` (data -> resumo) e o parcial.
+export function incorporar(dias, parcialAtual, barras, agora = new Date()) {
   const q = horaBRT(agora);
   const hoje = q.data, fechouHoje = q.hhmm >= FECHADO_APOS;
   const porDia = agruparPorDia(barras);
   const datas = Object.keys(porDia).sort();
-  const out = { novos: 0, regravados: 0, ignorados: [] };
-  let parcial = null;
-  datas.forEach((data, i) => {
-    if (data > hoje) return;                                  // relógio da fonte adiantado
-    const res = resumoDoDia(porDia[data]);
-    if (data === hoje && !fechouHoje) { parcial = { date: data, ...res }; return; }
-    // O dia mais antigo da resposta pode vir cortado pelo começo da janela da
-    // fonte (ex.: "últimos 7 dias" contados a partir de agora).
-    if (i === 0 && datas.length > 1 && res.ini > "10:15" && !store.dias[data]) { out.ignorados.push(data + ": começo cortado"); return; }
-    if (res.n < MIN_BARRAS) { out.ignorados.push(data + ": só " + res.n + " barras"); return; }
-    const atual = store.dias[data];
-    if (!atual) { store.dias[data] = res; out.novos++; }
-    else if (res.n >= (atual.n || 0)) { store.dias[data] = res; out.regravados++; }
-  });
+  const resumos = Object.fromEntries(datas.map(d => [d, resumoDoDia(porDia[d])]));
+  // O dia mais antigo da resposta pode vir cortado pelo começo da janela da
+  // fonte ("últimos 7 dias" contados a partir de agora). Barras soltas de um
+  // dia anterior não contam como "o mais antigo".
+  const maisAntigo = datas.find(d => resumos[d].n >= MIN_BARRAS);
+  const out = { gravar: {}, parcial: null, novos: 0, regravados: 0, ignorados: [] };
+  for (const data of datas) {
+    if (data > hoje) continue;                                // relógio da fonte adiantado
+    const res = resumos[data];
+    if (data === hoje && !fechouHoje) { out.parcial = { date: data, ...res }; continue; }
+    if (res.n < MIN_BARRAS) { out.ignorados.push(data + ": só " + res.n + " barras"); continue; }
+    if (data === maisAntigo && res.ini > ABRE_ATE && !dias[data]) { out.ignorados.push(data + ": começo cortado pela janela da fonte"); continue; }
+    if (res.ini > ABRE_ATE || res.fim < FECHA_DESDE) res.incompleto = true;
+    const atual = dias[data];
+    if (!atual) { out.gravar[data] = res; out.novos++; }
+    else if (res.n > (atual.n || 0)) { out.gravar[data] = res; out.regravados++; }
+  }
   // O parcial guardado só vale enquanto for o de hoje e o dia não tiver fechado.
-  store.parcial = parcial || (store.parcial && store.parcial.date === hoje && !fechouHoje && !store.dias[hoje] ? store.parcial : null);
-  const todas = Object.keys(store.dias).sort();
-  if (todas.length > MAX_DIAS) for (const d of todas.slice(0, todas.length - MAX_DIAS)) delete store.dias[d];
+  if (!out.parcial && parcialAtual && parcialAtual.date === hoje && !fechouHoje && !dias[hoje]) out.parcial = parcialAtual;
   return out;
 }
 
-// Coleta e grava. Chamada pela cron e sob demanda pela tela.
-export async function coletarFluxo(redis, { force = false, agora = new Date() } = {}) {
-  if (!redis) return { ok: false, error: "sem redis" };
-  const store = await ler(redis);
-  const desde = Date.now() - Math.max(store.updatedAt, store.tentativa);
-  if (!force && (store.updatedAt || store.tentativa) && desde < FRESH_MS) return { ok: true, cached: true, dias: Object.keys(store.dias).length };
-  if (force === "manual" && desde < REFRESH_MIN_MS) return { ok: true, cached: true, dias: Object.keys(store.dias).length };
-  let lote;
-  try { lote = await buscarBarras5m(); }
-  catch (e) {
-    // Marca a tentativa para não martelar a fonte a cada abertura da tela.
-    try { await redis.set(KEY, { ...store, tentativa: Date.now() }); } catch (_) {}
-    return { ok: false, error: String(e && e.message || e), dias: Object.keys(store.dias).length };
-  }
-  const feito = incorporar(store, lote.barras, agora);
-  store.updatedAt = Date.now();
-  try { await redis.set(KEY, store); } catch (e) { return { ok: false, error: "redis: " + (e && e.message || e) }; }
-  return { ok: true, range: lote.range, barras: lote.barras.length, dias: Object.keys(store.dias).length, ...feito };
+async function buscarJson(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { headers: { accept: "application/json" }, signal: ctl.signal });
+    if (!r.ok) throw new Error("brapi " + r.status);
+    return await r.json();
+  } catch (e) {
+    throw (e && e.name === "AbortError") ? new Error("brapi não respondeu em " + Math.round(ms / 1000) + "s") : e;
+  } finally { clearTimeout(t); }
 }
 
-// GET /api/market?kind=fluxo[&refresh=1]
+async function buscarBarras5m() {
+  if (!token()) throw new Error("BRAPI_TOKEN ausente");
+  const fim = Date.now() + ORCAMENTO_MS;
+  const erros = [];
+  for (const range of RANGES) {
+    const resta = fim - Date.now();
+    if (resta < 1000) { erros.push("tempo esgotado"); break; }
+    try {
+      const j = await buscarJson(`https://brapi.dev/api/quote/%5EBVSP?range=${range}&interval=5m&token=${token()}`, Math.min(TIMEOUT_MS, resta));
+      const barras = normalizarBarras(j && j.results && j.results[0] && j.results[0].historicalDataPrice);
+      if (!barras.length) { erros.push(range + ": sem barras"); continue; }
+      if (!saoDe5Min(barras)) { erros.push(range + ": barras não são de 5 min"); continue; }
+      return { barras, range };
+    } catch (e) { erros.push(range + ": " + (e && e.message || e)); }
+  }
+  throw new Error(erros.join(" · ") || "brapi indisponível");
+}
+
+// Lê o hash de dias. ERROS PROPAGAM: quem chama não pode confundir "falhou a
+// leitura" com "não há nada guardado".
+async function lerDias(redis) {
+  const h = await redis.hgetall(KEY_DIAS);
+  const dias = {};
+  for (const [k, v] of Object.entries(h || {})) {
+    const o = typeof v === "string" ? (() => { try { return JSON.parse(v); } catch (_) { return null; } })() : v;
+    if (o && typeof o === "object" && /^\d{4}-\d{2}-\d{2}$/.test(k)) dias[k] = o;
+  }
+  return dias;
+}
+async function lerMeta(redis) {
+  const m = await redis.get(KEY_META);
+  return m && typeof m === "object" ? m : {};
+}
+
+// Traz os dias do formato antigo (um objeto só) para o hash, uma vez.
+async function migrar(redis, dias) {
+  const antigo = await redis.get(KEY_ANTIGO);
+  if (!antigo || typeof antigo !== "object" || !antigo.dias) return 0;
+  const gravar = {};
+  for (const [d, v] of Object.entries(antigo.dias)) if (!dias[d] && v && typeof v === "object") { gravar[d] = v; dias[d] = v; }
+  if (Object.keys(gravar).length) await redis.hset(KEY_DIAS, gravar);
+  await redis.del(KEY_ANTIGO);
+  return Object.keys(gravar).length;
+}
+
+// Coleta e grava. Chamada pela cron e sob demanda pela tela.
+//   force: true (cron) ignora o frescor; "manual" (botão Atualizar) respeita 1 min.
+// Devolve também `estado` ({ dias, meta }) para o endpoint não reler o banco.
+export async function coletarFluxo(redis, { force = false, agora = new Date() } = {}) {
+  if (!redis) return { ok: false, error: "sem redis" };
+  let meta;
+  try { meta = await lerMeta(redis); } catch (e) { return { ok: false, error: "leitura do banco falhou: " + (e && e.message || e) }; }
+  const desde = Date.now() - Math.max(meta.updatedAt || 0, meta.tentativa || 0);
+  if (!force && (meta.updatedAt || meta.tentativa) && desde < FRESH_MS) return { ok: true, cached: true, updatedAt: meta.updatedAt || null };
+  if (force === "manual" && desde < REFRESH_MIN_MS) return { ok: true, cached: true, updatedAt: meta.updatedAt || null };
+
+  let trava = null;
+  try { trava = await redis.set(KEY_LOCK, Date.now(), { nx: true, px: LOCK_MS }); } catch (_) { trava = null; }
+  if (!trava) return { ok: true, cached: true, emAndamento: true, updatedAt: meta.updatedAt || null };
+  try {
+    let dias;
+    try { dias = await lerDias(redis); }
+    catch (e) { return { ok: false, error: "leitura do banco falhou: " + (e && e.message || e) }; }
+    let migrados = 0;
+    try { migrados = await migrar(redis, dias); } catch (_) {}
+
+    let lote;
+    try { lote = await buscarBarras5m(); }
+    catch (e) {
+      // Só a marca da tentativa (evita martelar a fonte a cada abertura da tela).
+      meta = { ...meta, tentativa: Date.now() };
+      try { await redis.set(KEY_META, meta); } catch (_) {}
+      return { ok: false, error: String(e && e.message || e), estado: { dias, meta } };
+    }
+    const feito = incorporar(dias, meta.parcial || null, lote.barras, agora);
+    if (Object.keys(feito.gravar).length) {
+      await redis.hset(KEY_DIAS, feito.gravar);
+      Object.assign(dias, feito.gravar);
+    }
+    const todas = Object.keys(dias).sort();
+    if (todas.length > MAX_DIAS) {
+      const fora = todas.slice(0, todas.length - MAX_DIAS);
+      try { await redis.hdel(KEY_DIAS, ...fora); for (const d of fora) delete dias[d]; } catch (_) {}
+    }
+    meta = { ...meta, parcial: feito.parcial, updatedAt: Date.now() };
+    await redis.set(KEY_META, meta);
+    return {
+      ok: true, range: lote.range, barras: lote.barras.length, dias: Object.keys(dias).length,
+      novos: feito.novos, regravados: feito.regravados, ignorados: feito.ignorados, migrados,
+      updatedAt: meta.updatedAt, estado: { dias, meta },
+    };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  } finally {
+    try { await redis.del(KEY_LOCK); } catch (_) {}
+  }
+}
+
+// GET /api/market?kind=fluxo[&refresh=1]  (público como o Estudo 1: dado de mercado)
 export default async function handler(req, res) {
   const redis = getRedis();
   if (!redis) return res.status(503).json({ ok: false, error: "Banco não configurado." });
+  const manual = req.query && req.query.refresh === "1";
   let coleta = null;
-  try { coleta = await coletarFluxo(redis, { force: req.query && req.query.refresh === "1" ? "manual" : false }); }
+  try { coleta = await coletarFluxo(redis, { force: manual ? "manual" : false }); }
   catch (e) { coleta = { ok: false, error: String(e && e.message || e) }; }
-  const store = await ler(redis);
-  const dias = Object.keys(store.dias).sort().map(d => ({ date: d, ...store.dias[d] }));
-  return res.status(200).json({ ok: true, dias, parcial: store.parcial, updatedAt: store.updatedAt, coleta });
+  let estado = coleta && coleta.estado;
+  if (coleta) delete coleta.estado;
+  if (!estado) {
+    try { estado = { dias: await lerDias(redis), meta: await lerMeta(redis) }; }
+    catch (e) { return res.status(503).json({ ok: false, error: "Não foi possível ler a série agora. Tente de novo em instantes." }); }
+  }
+  const hoje = horaBRT(new Date()).data;
+  const p = estado.meta.parcial;
+  const dias = Object.keys(estado.dias).sort().map(d => ({ date: d, ...estado.dias[d] }));
+  if (res.setHeader) res.setHeader("Cache-Control", manual ? "no-store" : "public, s-maxage=60, stale-while-revalidate=300");
+  return res.status(200).json({
+    ok: true, dias,
+    // Parcial de outro dia (a coleta do fechamento falhou) não é "hoje, em andamento".
+    parcial: p && p.date === hoje && !estado.dias[p.date] ? p : null,
+    updatedAt: estado.meta.updatedAt || null, coleta,
+  });
 }

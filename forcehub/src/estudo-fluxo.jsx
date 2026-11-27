@@ -29,7 +29,31 @@ const dataLonga = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("pt-BR
 // Fração da amplitude que foi das barras compradoras (0 a 1).
 export const forcaCompra = (aa, ab) => (aa + ab) > 0 ? aa / (aa + ab) : null;
 const ladoDe = (p) => p == null || p === 0.5 ? "neutro" : p > 0.5 ? "compra" : "venda";
-const variacaoDia = (d) => d.o ? ((d.c - d.o) / d.o) * 100 : null;
+// Variação do IBOV no dia contra o fechamento do pregão anterior guardado
+// (calculada no preparo da série: campo `vd`).
+const comVariacao = (dias) => dias.map((d, i) => {
+  const ant = i > 0 ? dias[i - 1] : null;
+  return { ...d, vd: ant && ant.c && d.c ? ((d.c - ant.c) / ant.c) * 100 : null };
+});
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const segundaDe = (iso) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
+// Quando há pregões demais para a largura, o gráfico soma por semana (ou mês).
+function agrupar(pontos, modo) {
+  const grupos = [];
+  for (const d of pontos) {
+    const k = modo === "mes" ? d.date.slice(0, 7) : segundaDe(d.date);
+    let g = grupos[grupos.length - 1];
+    if (!g || g.k !== k) { g = { k, grupo: modo, date: d.date, ate: d.date, dias: 0, aa: 0, ab: 0, na: 0, nb: 0, fator: 1, temVar: false, parcial: false }; grupos.push(g); }
+    g.dias++; g.ate = d.date; g.aa += d.aa; g.ab += d.ab; g.na += d.na; g.nb += d.nb;
+    if (d.vd != null) { g.fator *= 1 + d.vd / 100; g.temVar = true; }
+    if (d.parcial) g.parcial = true;
+  }
+  return grupos.map(g => ({ ...g, vd: g.temVar ? (g.fator - 1) * 100 : null }));
+}
+const rotuloGrupo = (h) => h.grupo === "mes"
+  ? MESES[+h.date.slice(5, 7) - 1] + "/" + h.date.slice(0, 4) + " · " + h.dias + " pregões"
+  : h.grupo === "semana" ? `Semana ${ddmm(h.date)} a ${ddmm(h.ate)} · ${h.dias} ${h.dias > 1 ? "pregões" : "pregão"}` : dataLonga(h.date);
+const corPct = (p) => p == null || p === 0.5 ? T.mut : p > 0.5 ? T.green : T.red;
 const fmtVar = (v) => v == null ? "—" : (v > 0 ? "+" : "") + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%";
 
 function passoRedondo(bruto) {
@@ -76,13 +100,22 @@ function useLargura(ref, padrao = 1000) {
   return w;
 }
 
-function ForcaChart({ pontos }) {
+function ForcaChart({ diarios }) {
   const [hover, setHover] = useState(null);
   const boxRef = useRef(null);
-  const n = pontos.length;
   const W = Math.max(300, useLargura(boxRef)), estreito = W < 640;
   const H = estreito ? 260 : 320, padL = estreito ? 46 : 64, padR = 8, padT = 16, padB = 32;
   const plotW = W - padL - padR, plotH = H - padT - padB;
+  // Cada barra precisa de pelo menos ~5 px para ser lida e tocada; se não
+  // couber, soma por semana e, se ainda não couber, por mês.
+  const pontos = useMemo(() => {
+    if (plotW / diarios.length >= 5) return diarios;
+    const sem = agrupar(diarios, "semana");
+    return plotW / sem.length >= 5 ? sem : agrupar(diarios, "mes");
+  }, [diarios, plotW]);
+  const n = pontos.length;
+  const agrupado = pontos[0] && pontos[0].grupo;
+  useEffect(() => { setHover(null); }, [n]);
 
   const bruto = Math.max(...pontos.flatMap(p => [p.aa, p.ab]), 1);
   const passo = passoRedondo(bruto / 2.5);
@@ -102,14 +135,30 @@ function ForcaChart({ pontos }) {
     const vx = ((e.clientX - r.left) / r.width) * W;
     setHover(Math.max(0, Math.min(n - 1, Math.floor((vx - padL) / slot))));
   };
-  const h = hover != null ? pontos[hover] : null;
+  const h = hover != null && hover < n ? pontos[hover] : null;
+  const comSaldo = bw >= 4;
   const hp = h ? forcaCompra(h.aa, h.ab) : null;
 
   return (
-    <div ref={boxRef} style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={() => setHover(null)}
-      onTouchStart={(e) => e.touches[0] && onMove(e.touches[0])}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    {/* Legenda (o traço de saldo só aparece quando as barras têm largura para ele) */}
+    <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+      {[[T.green, "Barras compradoras (fecharam acima da abertura)"], [T.red, "Barras vendedoras (fecharam abaixo)"]].map(([c, l]) => (
+        <span key={l} style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: T.mut }}>
+          <span style={{ width: 11, height: 11, borderRadius: 3, background: c }} />{l}
+        </span>
+      ))}
+      {comSaldo && (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: T.mut }}>
+          <span style={{ width: 16, height: 2, borderRadius: 1, background: T.text }} />Saldo (compra − venda)
+        </span>
+      )}
+      {agrupado && <span style={{ fontSize: 12.5, color: T.gold }}>Somado por {agrupado === "mes" ? "mês" : "semana"} para caber na tela — a tabela tem cada pregão.</span>}
+    </div>
+    <div ref={boxRef} style={{ position: "relative", touchAction: "pan-y" }} onMouseMove={onMove} onMouseLeave={() => setHover(null)}
+      onTouchStart={(e) => e.touches[0] && onMove(e.touches[0])} onTouchMove={(e) => e.touches[0] && onMove(e.touches[0])}>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block", overflow: "visible" }} role="img"
-        aria-label="Amplitude das barras compradoras (para cima) e vendedoras (para baixo) do Ibovespa por pregão, em pontos">
+        aria-label={"Amplitude das barras compradoras (para cima) e vendedoras (para baixo) do Ibovespa " + (agrupado === "mes" ? "por mês" : agrupado ? "por semana" : "por pregão") + ", em pontos"}>
         {ticks.map((v, i) => (
           <g key={i}>
             <line x1={padL} y1={y(v)} x2={padL + plotW} y2={y(v)} stroke={T.line} strokeWidth="1" opacity={v === 0 ? 1 : 0.45} />
@@ -122,19 +171,19 @@ function ForcaChart({ pontos }) {
         {hover != null && <rect x={cx(hover) - slot / 2} y={padT} width={slot} height={plotH} fill={T.text} opacity="0.05" />}
 
         {pontos.map((p, i) => {
-          const x = cx(i) - bw / 2, op = p.parcial ? 0.45 : 1;
+          const x = cx(i) - bw / 2, op = p.parcial ? 0.45 : p.incompleto ? 0.6 : 1;
           const saldo = p.aa - p.ab;
           return (
-            <g key={p.date} opacity={op}>
+            <g key={p.k || p.date} opacity={op}>
               <path d={barra(x, bw, y(0) - GAP, y(p.aa))} fill={T.green} />
               <path d={barra(x, bw, y(0) + GAP, y(-p.ab))} fill={T.red} />
-              {bw >= 4 && <line x1={x - 2} x2={x + bw + 2} y1={y(saldo)} y2={y(saldo)} stroke={T.text} strokeWidth="2" strokeLinecap="round" />}
+              {comSaldo && <line x1={x - 2} x2={x + bw + 2} y1={y(saldo)} y2={y(saldo)} stroke={T.text} strokeWidth="2" strokeLinecap="round" />}
             </g>
           );
         })}
 
         {pontos.map((p, i) => (i % stepX === 0 || i === n - 1) && (i === n - 1 || n - 1 - i >= stepX / 2) ? (
-          <text key={p.date} x={cx(i)} y={H - 8} textAnchor="middle" fontSize="12" fill={T.dim} fontFamily={T.mono}>{ddmm(p.date)}</text>
+          <text key={p.k || p.date} x={cx(i)} y={H - 8} textAnchor="middle" fontSize="12" fill={T.dim} fontFamily={T.mono}>{ddmm(p.date)}</text>
         ) : null)}
       </svg>
 
@@ -147,8 +196,9 @@ function ForcaChart({ pontos }) {
           pointerEvents: "none", minWidth: 200, boxShadow: "0 8px 22px rgba(0,0,0,.55)", zIndex: 2,
         }}>
           <div style={{ fontSize: 11.5, color: T.dim, marginBottom: 6, fontFamily: T.mono }}>
-            {dataLonga(h.date)}{h.parcial ? " · em andamento" : ""}
+            {rotuloGrupo(h)}{h.parcial ? " · em andamento" : ""}
           </div>
+          {h.incompleto && <div style={{ fontSize: 11.5, color: T.gold, marginBottom: 4 }}>Dados incompletos: barras de {h.ini} a {h.fim}</div>}
           {[
             [T.green, "Compradoras", fmtPts(h.aa) + " pts", h.na + " barras"],
             [T.red, "Vendedoras", fmtPts(h.ab) + " pts", h.nb + " barras"],
@@ -169,21 +219,23 @@ function ForcaChart({ pontos }) {
             <span style={{ color: T.text, fontFamily: T.mono, fontWeight: 700 }}>{fmtPct(hp)}</span>
           </div>
           <div style={{ display: "flex", gap: 7, fontSize: 11.5, marginTop: 3, color: T.dim }}>
-            <span style={{ flex: 1 }}>IBOV abertura → fechamento</span>
-            <span style={{ fontFamily: T.mono }}>{fmtVar(variacaoDia(h))}</span>
+            <span style={{ flex: 1 }}>{h.grupo ? "IBOV no período" : "IBOV no dia"}</span>
+            <span style={{ fontFamily: T.mono }}>{fmtVar(h.vd)}</span>
           </div>
         </div>
       )}
     </div>
+    </div>
   );
 }
 
-// Mapa por horário. `dias` em ordem crescente; a linha "Média" soma todos eles,
-// as linhas de baixo mostram os últimos MAPA_MAX_LINHAS (o mais recente no topo).
+// Mapa por horário. `dias` em ordem crescente; a linha "Média" é a média por
+// pregão de todos eles; as linhas de baixo mostram os últimos MAPA_MAX_LINHAS
+// (o mais recente no topo).
 function MapaHorario({ dias, parcial }) {
   const [sel, setSel] = useState(null);
-  const base = dias.filter(d => d.jan);
-  const todos = parcial ? [...base, parcial] : base;
+  const base = useMemo(() => dias.filter(d => d.jan), [dias]);
+  const todos = useMemo(() => parcial ? [...base, parcial] : base, [base, parcial]);
 
   // Janelas que aparecem em pelo menos 20% dos pregões (corta barras perdidas
   // de leilão/after que só aparecem de vez em quando).
@@ -196,9 +248,9 @@ function MapaHorario({ dias, parcial }) {
   const media = useMemo(() => {
     const m = {};
     for (const k of janelas) {
-      let aa = 0, ab = 0;
-      for (const d of base) { const j = d.jan && d.jan[k]; if (j) { aa += j[0]; ab += j[1]; } }
-      m[k] = [aa, ab];
+      let aa = 0, ab = 0, q = 0;
+      for (const d of base) { const j = d.jan && d.jan[k]; if (j) { aa += j[0]; ab += j[1]; q++; } }
+      m[k] = q ? [aa / q, ab / q] : null;
     }
     return m;
   }, [base, janelas]);
@@ -208,32 +260,32 @@ function MapaHorario({ dias, parcial }) {
   if (parcial) linhas.unshift(parcial);
   const cols = `52px repeat(${janelas.length}, minmax(0, 1fr))`;
   const fimJanela = (k) => { const [h, m] = k.split(":").map(Number); const t = h * 60 + m + 30; return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0"); };
-  const info = (rotulo, k, v) => setSel({ rotulo, k, aa: v ? v[0] : 0, ab: v ? v[1] : 0 });
+  const info = (rotulo, k, v) => setSel({ rotulo, k, aa: v ? v[0] : 0, ab: v ? v[1] : 0, vazio: !v });
   const selP = sel ? forcaCompra(sel.aa, sel.ab) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>Quem domina em cada horário</div>
-        <div style={{ fontSize: 12, color: T.dim }}>janelas de 30 min · Média = todos os {base.length} pregões do filtro</div>
+        <div style={{ fontSize: 12, color: T.dim }}>janelas de 30 min · Média = média por pregão dos {base.length} pregões do filtro</div>
       </div>
 
-      <div role="grid" aria-label="Domínio comprador ou vendedor por janela de 30 minutos" style={{ display: "grid", gridTemplateColumns: cols, gap: 2 }}>
-        <div />
+      <div role="group" aria-label="Domínio comprador ou vendedor por janela de 30 minutos" style={{ display: "grid", gridTemplateColumns: cols, gap: 2 }}>
+        <div aria-hidden="true" />
         {janelas.map(k => (
-          <div key={k} style={{ fontSize: 10.5, color: T.dim, fontFamily: T.mono, textAlign: "left", paddingBottom: 3, whiteSpace: "nowrap", overflow: "visible" }}>
+          <div key={k} aria-hidden="true" style={{ fontSize: 10.5, color: T.dim, fontFamily: T.mono, textAlign: "left", paddingBottom: 3, whiteSpace: "nowrap", overflow: "visible" }}>
             {k.endsWith(":00") ? k.slice(0, 2) + "h" : ""}
           </div>
         ))}
 
         <div style={{ fontSize: 11.5, color: T.gold, fontWeight: 700, display: "flex", alignItems: "center" }}>Média</div>
         {janelas.map(k => {
-          const v = media[k], p = forcaCompra(v[0], v[1]);
+          const v = media[k], p = v ? forcaCompra(v[0], v[1]) : null;
           const ativo = sel && sel.rotulo === "Média" && sel.k === k;
           return (
             <button key={k} className="fh-btn" onMouseEnter={() => info("Média", k, v)} onFocus={() => info("Média", k, v)} onClick={() => info("Média", k, v)}
               aria-label={`Média ${k}: ${fmtPct(p)} compradora`}
-              style={{ height: 30, padding: 0, borderRadius: 4, border: ativo ? "1px solid " + T.text : "1px solid " + T.lineGold, background: corDominio(v[0], v[1]), color: T.text, fontSize: 10.5, fontFamily: T.mono, fontWeight: 700, minWidth: 0, overflow: "hidden" }}>
+              style={{ height: 30, padding: 0, borderRadius: 4, border: ativo ? "1px solid " + T.text : "1px solid " + T.lineGold, background: v ? corDominio(v[0], v[1]) : T.inset, color: T.text, fontSize: 10.5, fontFamily: T.mono, fontWeight: 700, minWidth: 0, overflow: "hidden" }}>
               {p == null ? "" : Math.round(p * 100)}
             </button>
           );
@@ -249,10 +301,12 @@ function MapaHorario({ dias, parcial }) {
       <div style={{ minHeight: 22, fontSize: 12.5, color: T.mut, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         {sel ? (
           <>
-            <b style={{ color: T.text, fontFamily: T.mono }}>{sel.rotulo === "Média" ? "Média do período" : sel.rotulo} · {sel.k}–{fimJanela(sel.k)}</b>
-            <span><span style={{ color: T.green }}>■</span> compradoras {fmtPts(sel.aa)} pts</span>
-            <span><span style={{ color: T.red }}>■</span> vendedoras {fmtPts(sel.ab)} pts</span>
-            <span>força compradora <b style={{ color: T.text }}>{fmtPct(selP)}</b></span>
+            <b style={{ color: T.text, fontFamily: T.mono }}>{sel.rotulo === "Média" ? "Média por pregão" : sel.rotulo} · {sel.k}–{fimJanela(sel.k)}</b>
+            {sel.vazio ? <span>sem barras nessa janela</span> : <>
+              <span><span style={{ color: T.green }}>■</span> compradoras {fmtPts(sel.aa)} pts</span>
+              <span><span style={{ color: T.red }}>■</span> vendedoras {fmtPts(sel.ab)} pts</span>
+              <span>força compradora <b style={{ color: T.text }}>{fmtPct(selP)}</b></span>
+            </>}
           </>
         ) : <span style={{ color: T.dim }}>Passe o mouse ou toque num quadrado para ver os números. O número na linha Média é a % da amplitude que foi compradora.</span>}
       </div>
@@ -276,13 +330,14 @@ function Linha({ d, janelas, sel, info }) {
   const rotulo = ddmm(d.date) + (d.parcial ? "*" : "");
   return (
     <>
-      <div style={{ fontSize: 11, color: d.parcial ? T.gold : T.mut, fontFamily: T.mono, display: "flex", alignItems: "center" }} title={d.parcial ? "Pregão em andamento" : dataLonga(d.date)}>{rotulo}</div>
+      <div style={{ fontSize: 11, color: d.parcial ? T.gold : T.mut, fontFamily: T.mono, display: "flex", alignItems: "center" }} title={d.parcial ? "Pregão em andamento" : d.incompleto ? "Dados incompletos" : dataLonga(d.date)}>{rotulo}{d.incompleto ? "†" : ""}</div>
       {janelas.map(k => {
         const v = d.jan && d.jan[k];
         const ativo = sel && sel.rotulo === rotulo && sel.k === k;
         return (
-          <div key={k} onMouseEnter={() => info(rotulo, k, v)} onClick={() => info(rotulo, k, v)}
-            style={{ height: 18, borderRadius: 3, background: v ? corDominio(v[0], v[1]) : "transparent", border: ativo ? "1px solid " + T.text : v ? "none" : "1px dashed " + T.line, opacity: d.parcial ? 0.6 : 1, cursor: "pointer" }} />
+          <button key={k} type="button" className="fh-btn" onMouseEnter={() => info(rotulo, k, v)} onFocus={() => info(rotulo, k, v)} onClick={() => info(rotulo, k, v)}
+            aria-label={`${ddmm(d.date)} ${k}: ${v ? fmtPct(forcaCompra(v[0], v[1])) + " compradora" : "sem barras"}`}
+            style={{ height: 18, padding: 0, minWidth: 0, borderRadius: 3, background: v ? corDominio(v[0], v[1]) : "transparent", border: ativo ? "1px solid " + T.text : v ? "1px solid transparent" : "1px dashed " + T.line, opacity: d.parcial ? 0.6 : 1 }} />
         );
       })}
     </>
@@ -295,59 +350,77 @@ export default function EstudoFluxo() {
   const [carregando, setCarregando] = useState(true);
   const [janela, setJanela] = useState(30);
   const [tabela, setTabela] = useState(false);
-  const [aviso, setAviso] = useState("");
+  const [aviso, setAviso] = useState(null);   // { tom, texto }
 
   const carregar = async (refresh) => {
-    setCarregando(true); setErro(""); setAviso("");
+    setCarregando(true); setErro(""); setAviso(null);
     try {
       const j = await api.get("/api/market?kind=fluxo" + (refresh ? "&refresh=1" : ""));
       setDados({ dias: Array.isArray(j.dias) ? j.dias : [], parcial: j.parcial || null, updatedAt: j.updatedAt });
-      if (j.coleta && j.coleta.ok === false) setAviso("A fonte não respondeu agora (" + (j.coleta.error || "erro") + "). Mostrando o que já está guardado.");
+      const c = j.coleta || {};
+      if (c.ok === false) setAviso({ tom: "gold", texto: "A fonte não respondeu agora (" + (c.error || "erro") + "). Mostrando o que já está guardado." });
+      else if (refresh && c.cached) {
+        const min = j.updatedAt ? Math.max(0, Math.round((Date.now() - j.updatedAt) / 60000)) : null;
+        setAviso({ tom: "mut", texto: c.emAndamento ? "Uma coleta já está em andamento — tente de novo em instantes." : "Já está atualizado" + (min != null ? ` (última coleta há ${min < 1 ? "menos de 1 min" : min + " min"})` : "") + "." });
+      }
     } catch (e) { setErro(e.message); }
     finally { setCarregando(false); }
   };
   useEffect(() => { carregar(false); }, []);
 
-  const dias = useMemo(() => {
-    const todos = (dados && dados.dias) || [];
-    if (ehMes(janela)) return todos.filter(d => String(d.date).startsWith(janela));
-    return janela ? todos.slice(-janela) : todos;
-  }, [dados, janela]);
-  // O pregão em andamento só aparece na visão "recente" (não num mês fechado).
-  const parcial = dados && dados.parcial && !ehMes(janela) ? { ...dados.parcial, parcial: true } : null;
-  const pontos = useMemo(() => parcial ? [...dias, parcial] : dias, [dias, parcial]);
-  const meses = useMemo(() => mesesDe(((dados && dados.dias) || []).map(d => String(d.date).slice(0, 7))), [dados]);
+  // Série completa com a variação do IBOV contra o fechamento anterior.
+  const serie = useMemo(() => comVariacao((dados && dados.dias) || []), [dados]);
+  const parcialBruto = dados && dados.parcial;
+  const parcialFull = useMemo(() => {
+    if (!parcialBruto) return null;
+    const ant = serie.length ? serie[serie.length - 1] : null;
+    return { ...parcialBruto, parcial: true, vd: ant && ant.c && parcialBruto.c && ant.date < parcialBruto.date ? ((parcialBruto.c - ant.c) / ant.c) * 100 : null };
+  }, [parcialBruto, serie]);
 
+  const dias = useMemo(() => {
+    if (ehMes(janela)) return serie.filter(d => String(d.date).startsWith(janela));
+    return janela ? serie.slice(-janela) : serie;
+  }, [serie, janela]);
+  // O pregão em andamento só aparece na visão "recente" (não num mês fechado).
+  const parcial = ehMes(janela) ? null : parcialFull;
+  const pontos = useMemo(() => parcial ? [...dias, parcial] : dias, [dias, parcial]);
+  const meses = useMemo(() => mesesDe(serie.map(d => String(d.date).slice(0, 7))), [serie]);
+
+  // Estatísticas do filtro (só pregões fechados).
   const stats = useMemo(() => {
     if (!dias.length) return null;
     const ps = dias.map(d => forcaCompra(d.aa, d.ab)).filter(p => p != null);
     const compra = ps.filter(p => p > 0.5).length, venda = ps.filter(p => p < 0.5).length;
-    let bate = 0, conta = 0;
+    // Dia seguinte: o lado que dominou um pregão "continuou" no pregão seguinte
+    // (o IBOV fechou para o mesmo lado contra o fechamento anterior)? Medido
+    // contra o PRÓXIMO dia — não é tautológico como comparar com o próprio dia.
+    const idx = new Map(serie.map((d, i) => [d.date, i]));
+    let segue = 0, pares = 0;
     for (const d of dias) {
-      const p = forcaCompra(d.aa, d.ab), v = variacaoDia(d);
-      if (p == null || p === 0.5 || v == null || v === 0) continue;
-      conta++; if ((p > 0.5) === (v > 0)) bate++;
+      const lado = ladoDe(forcaCompra(d.aa, d.ab)), prox = serie[idx.get(d.date) + 1];
+      if (lado === "neutro" || !prox || prox.vd == null || prox.vd === 0) continue;
+      pares++; if ((lado === "compra") === (prox.vd > 0)) segue++;
     }
-    // Sequência: quantos pregões seguidos, do mais recente para trás, do mesmo lado.
-    let seq = 0, ladoSeq = null;
-    for (let i = dias.length - 1; i >= 0; i--) {
-      const l = ladoDe(forcaCompra(dias[i].aa, dias[i].ab));
+    return { n: ps.length, compra, venda, media: ps.length ? ps.reduce((s, p) => s + p, 0) / ps.length : null, segue: pares >= 5 ? segue / pares : null, pares };
+  }, [dias, serie]);
+  // Sequência e "último pregão" olham sempre para o AGORA (série completa),
+  // não para o fim do filtro — num mês antigo eles enganariam.
+  const sequencia = useMemo(() => {
+    let seq = 0, lado = null;
+    for (let i = serie.length - 1; i >= 0; i--) {
+      const l = ladoDe(forcaCompra(serie[i].aa, serie[i].ab));
       if (l === "neutro") break;
-      if (ladoSeq == null) ladoSeq = l;
-      if (l !== ladoSeq) break;
+      if (lado == null) lado = l;
+      if (l !== lado) break;
       seq++;
     }
-    return {
-      n: ps.length, compra, venda,
-      media: ps.length ? ps.reduce((s, p) => s + p, 0) / ps.length : null,
-      concord: conta ? bate / conta : null, seq, ladoSeq,
-    };
-  }, [dias]);
+    return { seq, lado };
+  }, [serie]);
 
   const Toggle = ({ opcoes, valor, set }) => (
     <div style={{ display: "flex", background: T.inset, border: "1px solid " + T.line, borderRadius: 8, padding: 2, gap: 2 }}>
       {opcoes.map(o => (
-        <button key={String(o.k)} className="fh-btn" onClick={() => set(o.k)}
+        <button key={String(o.k)} className="fh-btn" onClick={() => set(o.k)} aria-pressed={valor === o.k}
           style={{ background: valor === o.k ? T.goldSoft : "transparent", color: valor === o.k ? T.gold : T.mut, border: "1px solid " + (valor === o.k ? T.lineGold : "transparent"), padding: "5px 11px", fontSize: 12.5 }}>
           {o.r}
         </button>
@@ -356,20 +429,21 @@ export default function EstudoFluxo() {
   );
 
   if (carregando && !dados) return <Loading label="Carregando a força compradora x vendedora..." />;
-  if (erro) return <Banner tone="red">{erro} <button className="fh-btn" onClick={() => carregar(false)} style={{ background: "transparent", border: "none", color: T.gold, textDecoration: "underline", padding: 0, marginLeft: 6 }}>tentar de novo</button></Banner>;
+  if (erro && !dados) return <Banner tone="red">{erro} <button className="fh-btn" onClick={() => carregar(false)} style={{ background: "transparent", border: "none", color: T.gold, textDecoration: "underline", padding: 0, marginLeft: 6 }}>tentar de novo</button></Banner>;
 
-  if (!((dados && dados.dias) || []).length && !(dados && dados.parcial)) {
+  if (!serie.length && !parcialFull) {
     return (
       <EmptyState icon="🕯️" title="A série começa a ser formada a partir de hoje"
         desc="Todo dia, depois do fechamento, o pregão do Ibovespa é resumido a partir das barras de 5 minutos e guardado aqui. A fonte guarda só a última semana, então o histórico cresce um pregão por dia.">
         <Button variant="gold" size="sm" onClick={() => carregar(true)} disabled={carregando}>{carregando ? "Coletando..." : "Coletar agora"}</Button>
-        {aviso && <div style={{ fontSize: 12, color: T.dim, maxWidth: 440 }}>{aviso}</div>}
+        {(aviso || erro) && <div style={{ fontSize: 12, color: T.dim, maxWidth: 440 }}>{erro || aviso.texto}</div>}
       </EmptyState>
     );
   }
 
-  const ultimo = pontos[pontos.length - 1];
+  const ultimo = parcialFull || serie[serie.length - 1];
   const pu = ultimo ? forcaCompra(ultimo.aa, ultimo.ab) : null;
+  const sq = sequencia;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -380,34 +454,26 @@ export default function EstudoFluxo() {
         <Button variant="ghost" size="sm" onClick={() => setTabela(t => !t)}>{tabela ? "Ver gráfico" : "Ver tabela"}</Button>
         <Button variant="ghost" size="sm" onClick={() => carregar(true)} disabled={carregando}>{carregando ? "Atualizando..." : "Atualizar"}</Button>
       </div>
-      {aviso && <Banner tone="gold">{aviso}</Banner>}
+      {erro && <Banner tone="red">{erro}</Banner>}
+      {aviso && (aviso.tom === "mut"
+        ? <div role="status" style={{ fontSize: 12.5, color: T.dim, marginTop: -6 }}>{aviso.texto}</div>
+        : <Banner tone="gold">{aviso.texto}</Banner>)}
 
-      {/* Leitura rápida do último pregão */}
+      {/* Leitura rápida do pregão mais recente (independe do filtro) */}
       {ultimo && (
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "10px 14px", borderRadius: 10, background: T.inset, border: "1px solid " + T.line }}>
           <span style={{ fontSize: 12.5, color: T.mut }}>{ultimo.parcial ? "Pregão de hoje (em andamento)" : "Último pregão"} · <span style={{ fontFamily: T.mono }}>{ddmm(ultimo.date)}</span></span>
           <span style={{ flex: "1 1 160px", display: "flex", height: 10, borderRadius: 5, overflow: "hidden", gap: 2, minWidth: 120 }} aria-hidden="true">
-            <span style={{ width: (pu == null ? 50 : pu * 100) + "%", background: T.green }} />
-            <span style={{ flex: 1, background: T.red }} />
+            <span style={{ width: (pu == null ? 50 : pu * 100) + "%", background: pu == null ? T.line : T.green }} />
+            <span style={{ flex: 1, background: pu == null ? T.line : T.red }} />
           </span>
           <span style={{ fontSize: 13, color: T.text, fontWeight: 700 }}>
-            {pu == null ? "—" : pu >= 0.5 ? `${fmtPct(pu)} compradora` : `${fmtPct(1 - pu)} vendedora`}
+            {pu == null ? "sem barras com corpo" : pu === 0.5 ? "equilíbrio (50%)" : pu > 0.5 ? `${fmtPct(pu)} compradora` : `${fmtPct(1 - pu)} vendedora`}
           </span>
           <span style={{ fontSize: 12.5, color: T.dim, fontFamily: T.mono }}>saldo {fmtSaldo(ultimo.aa - ultimo.ab)} pts</span>
+          {ultimo.incompleto && <span style={{ fontSize: 12, color: T.gold }}>dados incompletos</span>}
         </div>
       )}
-
-      {/* Legenda */}
-      <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
-        {[[T.green, "Barras compradoras (fecharam acima da abertura)"], [T.red, "Barras vendedoras (fecharam abaixo)"]].map(([c, l]) => (
-          <span key={l} style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: T.mut }}>
-            <span style={{ width: 11, height: 11, borderRadius: 3, background: c }} />{l}
-          </span>
-        ))}
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: T.mut }}>
-          <span style={{ width: 16, height: 2, borderRadius: 1, background: T.text }} />Saldo (compra − venda)
-        </span>
-      </div>
 
       {!pontos.length ? (
         <Banner tone="gold">Nenhum pregão guardado nesse filtro.</Banner>
@@ -424,22 +490,27 @@ export default function EstudoFluxo() {
                 const p = forcaCompra(d.aa, d.ab), td = { padding: "7px 10px", textAlign: "right", fontFamily: T.mono, borderBottom: "1px solid " + T.line, whiteSpace: "nowrap" };
                 return (
                   <tr key={d.date}>
-                    <td style={{ ...td, textAlign: "left", color: d.parcial ? T.gold : T.mut }}>{ddmm(d.date)}/{String(d.date).slice(0, 4)}{d.parcial ? " *" : ""}</td>
+                    <td style={{ ...td, textAlign: "left", color: d.parcial ? T.gold : T.mut }} title={d.incompleto ? `Dados incompletos: barras de ${d.ini} a ${d.fim}` : undefined}>
+                      {ddmm(d.date)}/{String(d.date).slice(0, 4)}{d.parcial ? " *" : d.incompleto ? " †" : ""}
+                    </td>
                     <td style={{ ...td, color: T.text }}>{fmtPts(d.aa)}</td>
                     <td style={{ ...td, color: T.text }}>{fmtPts(d.ab)}</td>
                     <td style={{ ...td, color: T.text, fontWeight: 700 }}>{fmtSaldo(d.aa - d.ab)}</td>
-                    <td style={{ ...td, color: p > 0.5 ? T.green : p < 0.5 ? T.red : T.mut, fontWeight: 700 }}>{fmtPct(p)}</td>
+                    <td style={{ ...td, color: corPct(p), fontWeight: 700 }}>{fmtPct(p)}</td>
                     <td style={{ ...td, color: T.dim }}>{d.na} / {d.nb}</td>
-                    <td style={{ ...td, color: T.dim }}>{fmtVar(variacaoDia(d))}</td>
+                    <td style={{ ...td, color: T.dim }}>{fmtVar(d.vd)}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          {parcial && <div style={{ fontSize: 11.5, color: T.dim, marginTop: 6 }}>* pregão em andamento — não entra nas estatísticas.</div>}
+          <div style={{ fontSize: 11.5, color: T.dim, marginTop: 6 }}>
+            {parcial ? "* pregão em andamento — não entra nas estatísticas. " : ""}† dados incompletos (faltaram barras no começo ou no fim do pregão).
+            IBOV no dia = fechamento contra o do pregão anterior guardado.
+          </div>
         </div>
       ) : (
-        <ForcaChart pontos={pontos} />
+        <ForcaChart diarios={pontos} />
       )}
 
       {stats && (
@@ -447,8 +518,8 @@ export default function EstudoFluxo() {
           <Stat label="Dias compradores" value={`${stats.compra} de ${stats.n}`} tone="green" />
           <Stat label="Dias vendedores" value={`${stats.venda} de ${stats.n}`} tone="red" />
           <Stat label="Força compradora média" value={fmtPct(stats.media)} tone={stats.media > 0.5 ? "green" : stats.media < 0.5 ? "red" : "text"} />
-          <Stat label="Lado forte = direção do dia" value={fmtPct(stats.concord)} tone="gold" />
-          <Stat label="Sequência atual" value={stats.seq ? `${stats.seq} ${stats.ladoSeq === "compra" ? (stats.seq > 1 ? "compradores" : "comprador") : (stats.seq > 1 ? "vendedores" : "vendedor")}` : "—"} tone={stats.ladoSeq === "compra" ? "green" : stats.ladoSeq === "venda" ? "red" : "text"} />
+          <Stat label="Dia seguinte segue o lado" value={stats.segue == null ? "—" : fmtPct(stats.segue)} tone="gold" />
+          <Stat label="Sequência atual" value={sq.seq ? `${sq.seq} ${sq.lado === "compra" ? (sq.seq > 1 ? "compradores" : "comprador") : (sq.seq > 1 ? "vendedores" : "vendedor")}` : "—"} tone={sq.lado === "compra" ? "green" : sq.lado === "venda" ? "red" : "text"} />
         </div>
       )}
 
@@ -457,9 +528,10 @@ export default function EstudoFluxo() {
       <div style={{ fontSize: 12, color: T.dim, lineHeight: 1.65 }}>
         Cada pregão do Ibovespa é dividido em barras de 5 minutos. A amplitude (máxima − mínima) das barras que fecharam acima
         da abertura soma para o lado <b style={{ color: T.mut }}>comprador</b>; a das que fecharam abaixo, para o <b style={{ color: T.mut }}>vendedor</b>.
-        Barras sem corpo ficam de fora. "Lado forte = direção do dia" mede em quantos pregões o lado com mais amplitude
-        coincidiu com a direção do índice da abertura ao fechamento. {dias.length} pregões no filtro.
-        Fonte: brapi (barras de 5 min, com atraso); o histórico é acumulado aqui um pregão por dia.
+        Barras sem corpo ficam de fora. "Dia seguinte segue o lado" mede, nos pregões do filtro, em quantos o IBOV do pregão
+        seguinte fechou para o mesmo lado que dominou a amplitude ({stats ? stats.pares : 0} pares; aparece a partir de 5) —
+        perto de 50% é o mesmo que o acaso. A sequência atual e o último pregão consideram sempre o histórico completo.
+        {" "}{dias.length} pregões no filtro. Fonte: brapi (barras de 5 min, com atraso); o histórico é acumulado aqui um pregão por dia.
       </div>
     </div>
   );
