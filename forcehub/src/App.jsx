@@ -4505,8 +4505,8 @@ function EstudosScreen() {
         <EstudoAmplitude />
       </Section>
       <Section
-        title="Força compradora x vendedora: Ibovespa"
-        desc="Em cada pregão, quanto o preço andou em barras de 5 min de alta e de baixa — e em que horário cada lado costuma dominar."
+        title="Compradores x vendedores: Ibovespa"
+        desc="Quem empurrou mais o Ibovespa em cada dia — e em que horário cada lado costuma mandar."
         icon="🕯️">
         <EstudoFluxo />
       </Section>
