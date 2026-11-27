@@ -4473,8 +4473,9 @@ function EstudoAmplitude() {
 }
 
 function EstudosScreen() {
+  // "fh-page" é o contêiner que rola (o layout trava a altura da janela).
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div className="fh-page" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <Disclaimer title="Conteúdo educacional">
         Os estudos abaixo são material de apoio ao aprendizado e não constituem recomendação de investimento.
         Dados de mercado com atraso, sujeitos a falhas da fonte.
