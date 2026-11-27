@@ -81,9 +81,16 @@ t("o 1º candle do dia (gap de abertura) fica fora da conta e vai para 'abertura
   ehVerdade(r.ab > 0 && r.aa === 0, "o dia é vendedor: o gap não decide");
   eq(r.n, resto.length + 1, "n conta todas as barras (completude)");
 });
+t("hoje com uma barra só (logo após abrir): ela é a abertura, o gap não decide o dia", () => {
+  const r = resumoDoDia(N([{ date: seg("2026-11-27", "10:00"), open: 175000, high: 180100, low: 175000, close: 180000 }]));
+  ehVerdade(r.abertura); eq([r.aa, r.ab, r.na, r.nb], [0, 0, 0, 0]);
+});
 t("dia cortado no começo: a 1ª barra que veio NÃO é tratada como abertura", () => {
   const r = resumoDoDia(N(pregao("2026-11-24", () => "a", { de: 720 })));
   eq(r.abertura, null); eq(r.na, r.n);
+});
+t("cedo, com só 2-3 barras de hoje, ainda reconhece que são de 5 min", () => {
+  ehVerdade(saoDe5Min(N(pregao("2026-11-27", () => "a", { ate: 610 }))));
 });
 t("reconhece barras de 5 min e recusa diário ou 15 min", () => {
   ehVerdade(saoDe5Min(N(pregao("2026-11-24"))));
@@ -129,6 +136,31 @@ t("dia gravado com a regra antiga é recalculado com o mesmo nº de barras", () 
   eq(atual.gravar, {}, "já na versão atual: não regrava");
   const menos = incorporar({ "2026-11-24": velho }, null, N(pregao("2026-11-24", () => "a", { ate: 900 })), brt("2026-11-26", "12:00"));
   eq(menos.gravar, {}, "versão antiga mas leitura com menos barras: não regrava");
+});
+t("pregão que abre tarde (Cinzas, 13h) depois de outro dia na resposta: abertura reconhecida, não é 'incompleto'", () => {
+  const cinzas = [{ date: seg("2027-02-10", "13:00"), open: 130000, high: 130100, low: 127000, close: 127050 },
+    ...pregao("2027-02-10", () => "a", { de: 785, ate: 1075 }).map(b => ({ ...b, open: b.open - 3000, high: b.high - 3000, low: b.low - 3000, close: b.close - 3000 }))];
+  const r = incorporar({}, null, N([...pregao("2027-02-05", () => "a", { ate: 1075 }), ...cinzas]), brt("2027-02-11", "12:00"));
+  const d = r.gravar["2027-02-10"];
+  eq(d.abertura.hhmm, "13:00"); eq(d.nb, 0, "o gap de −3.000 não entra como vendedor");
+  ehFalso(d.incompleto);
+  eq(d.dAnt, "2027-02-05"); ehVerdade(d.cAnt > 0);
+});
+t("fechamento do pregão anterior vem da mesma resposta (e é preservado ao regravar)", () => {
+  const r = incorporar({}, null, N([...pregao("2026-11-24"), ...pregao("2026-11-25")]), brt("2026-11-26", "12:00"));
+  eq(r.gravar["2026-11-25"].dAnt, "2026-11-24");
+  eq(r.gravar["2026-11-25"].cAnt, N(pregao("2026-11-24")).at(-1).c);
+  ehFalso("cAnt" in r.gravar["2026-11-24"], "o mais antigo da resposta não sabe o anterior");
+  // Mais tarde o dia 25 vem como o mais antigo da resposta, com mais barras: mantém o cAnt.
+  const velho = { ...r.gravar["2026-11-25"], n: 50 };
+  const r2 = incorporar({ "2026-11-25": velho }, null, N(pregao("2026-11-25")), brt("2026-11-27", "12:00"));
+  eq(r2.gravar["2026-11-25"].dAnt, "2026-11-24");
+});
+t("dia que termina bem antes dos outros da mesma resposta é marcado incompleto (fechamento às 18h)", () => {
+  const ate18 = (d) => pregao(d, () => "a", { ate: 1075 });
+  const r = incorporar({}, null, N([...ate18("2026-11-23"), ...pregao("2026-11-24", () => "a", { ate: 1010 }), ...ate18("2026-11-25")]), brt("2026-11-26", "12:00"));
+  ehVerdade(r.gravar["2026-11-24"].incompleto, "parou às 16:50 com os outros indo até 17:55");
+  ehFalso(r.gravar["2026-11-25"].incompleto);
 });
 t("dia mais antigo cortado pela janela da fonte não é gravado (mesmo com barra solta antes)", () => {
   const solta = { date: seg("2026-11-17", "16:55"), open: 130000, high: 130050, low: 129950, close: 130010 };
@@ -221,6 +253,19 @@ await ta("grava só os dias novos — não reescreve o histórico inteiro", asyn
   eq(gravado, ["2026-11-24"]);
   eq(Object.keys(await lerDiasFake(redis)).length, 10);
 });
+await ta("não libera a trava de outra coleta (a sua expirou)", async () => {
+  const redis = fakeRedis();
+  brapiFake({ "7d": pregao("2026-11-24") });
+  const espiao = { ...redis, hset: async (k, o) => { await redis.set(KEY_LOCK, "outra-coleta"); return redis.hset(k, o); } };
+  await coletarFluxo(espiao, { force: true, agora: brt("2026-11-25", "12:00") });
+  eq(await redis.get(KEY_LOCK), "outra-coleta");
+});
+await ta("resposta com falha da fonte não fica em cache na CDN", async () => {
+  const redis = fakeRedis();
+  brapiFake({ "7d": 503, "5d": 503, "2d": 503, "1d": 503 });
+  const r = await chamar(handler, { query: { kind: "fluxo" }, redis });
+  eq(r.headers["cache-control"], "no-store"); ehFalso(r.body.coleta.ok);
+});
 await ta("coleta já em andamento (trava ocupada): não chama a fonte", async () => {
   const redis = fakeRedis(); const log = brapiFake({ "7d": pregao("2026-11-24") });
   await redis.set(KEY_LOCK, 1);
@@ -299,7 +344,7 @@ await ta("o roteador de mercado atende ?kind=fluxo", async () => {
   const r = await chamar(market, { query: { kind: "fluxo" }, redis });
   eq(r.status, 200); eq(r.body.dias, []);
 });
-await ta("a cron coleta o fluxo por último e registra a falha da fonte em errors", async () => {
+await ta("a cron coleta o fluxo ANTES do fechamento (IA lenta) e registra a falha da fonte em errors", async () => {
   const redis = fakeRedis();
   globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
   const out = await cronSweep(redis);
@@ -307,7 +352,8 @@ await ta("a cron coleta o fluxo por último e registra a falha da fonte em error
   ehVerdade(out.errors.some(e => e.startsWith("fluxo:")), "falha da brapi aparece em errors");
   ehFalso("estado" in out.fluxo);
   const fonte = (await import("node:fs")).readFileSync("api/_cron.js", "utf8");
-  ehVerdade(fonte.indexOf("coletarFluxo(redis") > fonte.indexOf("obterFechamento(redis"), "depois do fechamento");
+  ehVerdade(fonte.indexOf("coletarFluxo(redis") < fonte.indexOf("obterFechamento(redis"), "antes do fechamento");
+  ehVerdade(fonte.indexOf("coletarFluxo(redis") > fonte.indexOf("runOwnAutoClose("), "depois das posições");
 });
 
 resumo();

@@ -6,8 +6,8 @@
 //   2) as posições aceitas de cada usuário -> idem;
 //   3) a carteira própria de cada usuário  -> marcação EOD das opções +
 //      encerramento automático por alvo/stop (ações e opções);
-//   4) o Fechamento do dia do Panorama     -> gerado uma vez por pregão;
-//   5) os Estudos (amplitude e força compradora x vendedora do IBOV).
+//   4) os Estudos (amplitude e compradores x vendedores do IBOV);
+//   5) o Fechamento do dia do Panorama     -> gerado uma vez por pregão.
 //
 // A detecção reaproveita as MESMAS funções usadas no GET das telas, cada uma com
 // sua trava por escopo — então cron e navegação cooperam (nada roda em dobro).
@@ -62,17 +62,10 @@ export async function cronSweep(redis) {
     } catch (e) { out.errors.push("own:" + u); }
   }
 
-  // 4) Fechamento do dia. Por último: é o passo mais lento (IA com busca) e não
-  // pode atrasar as varreduras acima. Na cron do meio do dia não faz nada — com
-  // o pregão aberto, obterFechamento só devolve o fechamento anterior.
-  try {
-    const f = await obterFechamento(redis);
-    out.fechamento = f.fechamento ? { data: f.fechamento.data, completo: !!f.fechamento.completo } : null;
-    if (f.erro) out.errors.push("fechamento:" + f.erro);
-  } catch (e) { out.errors.push("fechamento:" + (e && e.message || e)); }
-
-  // 5) Estudos, por último: dependem de fontes externas lentas e não podem
-  // atrasar as varreduras de posições acima.
+  // 4) Estudos: depois das varreduras de posições (dependem de fonte externa),
+  // mas ANTES do Fechamento — a geração com IA é o passo mais lento e não pode
+  // impedir que o pregão do dia seja guardado (cada coleta tem seu próprio
+  // limite de tempo).
   //   • Amplitude (WIN x IBOV): acrescenta o pregão do dia à série histórica —
   //     é o que a faz atravessar as rolagens de contrato (ver _estudos.js).
   //   • Força compradora x vendedora do IBOV (barras de 5 min): a fonte só
@@ -87,6 +80,15 @@ export async function cronSweep(redis) {
     out.fluxo = f;
     if (f.ok === false) out.errors.push("fluxo:" + f.error);
   } catch (e) { out.errors.push("fluxo:" + (e && e.message || e)); }
+
+  // 5) Fechamento do dia. Por último: é o passo mais lento (IA com busca) e não
+  // pode atrasar as varreduras acima. Na cron do meio do dia não faz nada — com
+  // o pregão aberto, obterFechamento só devolve o fechamento anterior.
+  try {
+    const f = await obterFechamento(redis);
+    out.fechamento = f.fechamento ? { data: f.fechamento.data, completo: !!f.fechamento.completo } : null;
+    if (f.erro) out.errors.push("fechamento:" + f.erro);
+  } catch (e) { out.errors.push("fechamento:" + (e && e.message || e)); }
 
   return out;
 }

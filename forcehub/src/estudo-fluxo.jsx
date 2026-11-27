@@ -18,11 +18,17 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { api, ehMes, mesesDe } from "./shared";
 import { T, Button, Banner, EmptyState, Stat, Loading, MesSelect } from "./ui";
 
-const JANELAS = [{ k: 30, r: "30 dias" }, { k: 60, r: "60 dias" }, { k: 120, r: "6 meses" }, { k: 0, r: "Tudo" }];
+// Os filtros contam PREGÕES guardados (dias de bolsa aberta), não dias corridos.
+const JANELAS = [{ k: 30, r: "30 pregões" }, { k: 60, r: "60 pregões" }, { k: 120, r: "6 meses" }, { k: 0, r: "Tudo" }];
+// Versão do cálculo a partir da qual o 1º candle do dia fica fora da conta
+// (espelha VERSAO de api/_fluxo.js: dias anteriores a ela incluem o gap).
+const VERSAO_ABERTURA = 2;
+const regraAntiga = (d) => (d.v || 1) < VERSAO_ABERTURA;
 const MAPA_MAX_LINHAS = 20;
 
 const fmtPts = (v) => v == null ? "—" : Math.round(v).toLocaleString("pt-BR");
-const fmtSaldo = (v) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(Math.round(v)).toLocaleString("pt-BR");
+const fmtSaldo = (v) => { if (v == null) return "—"; const r = Math.round(v); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toLocaleString("pt-BR"); };
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 const fmtPct = (p) => p == null ? "—" : Math.round(p * 100) + "%";
 const ddmm = (iso) => { const p = String(iso).split("-"); return p.length === 3 ? `${p[2]}/${p[1]}` : iso; };
 const dataLonga = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
@@ -31,20 +37,21 @@ export const forcaCompra = (aa, ab) => (aa + ab) > 0 ? aa / (aa + ab) : null;
 const ladoDe = (p) => p == null || p === 0.5 ? "neutro" : p > 0.5 ? "compra" : "venda";
 // Variação do IBOV no dia contra o fechamento do pregão anterior guardado
 // (calculada no preparo da série: campo `vd`).
-// Também a ABERTURA: quanto o índice andou do fechamento da véspera até o fim
-// do 1º candle (o gap). Ela fica fora da conta compradores x vendedores — o
-// servidor guarda o 1º candle à parte (ver api/_fluxo.js).
-const comAbertura = (d, ant) => {
+// Variação do dia e ABERTURA medidas contra `cAnt`: o fechamento do pregão
+// ANTERIOR que o servidor tirou da mesma resposta contínua da fonte. (Usar
+// "o dia guardado antes deste" erraria quando falta um dia no histórico.)
+// A abertura é quanto o índice andou da véspera até o fim do 1º candle (o
+// gap); sem `cAnt`, mede só o 1º candle — o índice abre com os preços da
+// véspera, então a abertura dele já é praticamente o fechamento anterior.
+const comVariacao = (dias) => dias.map(d => {
+  const vd = d.cAnt && d.c ? ((d.c - d.cAnt) / d.cAnt) * 100 : null;
   const a = d.abertura;
-  if (!a) return { ...d, abMov: null, abPct: null };
-  const base = ant && ant.c ? ant.c : a.o;
-  return { ...d, abMov: a.c - base, abPct: base ? ((a.c - base) / base) * 100 : null };
-};
-const comVariacao = (dias) => dias.map((d, i) => {
-  const ant = i > 0 ? dias[i - 1] : null;
-  return comAbertura({ ...d, vd: ant && ant.c && d.c ? ((d.c - ant.c) / ant.c) * 100 : null }, ant);
+  if (!a) return { ...d, vd, abMov: null, abPct: null };
+  const base = d.cAnt || a.o;
+  return { ...d, vd, abMov: a.c - base, abPct: base ? ((a.c - base) / base) * 100 : null };
 });
 const fmtAbertura = (d) => d.abMov == null ? "—" : `${fmtSaldo(d.abMov)} pts (${fmtVar(d.abPct)})`;
+const porqueSemAbertura = (d) => regraAntiga(d) ? "Dia calculado pela regra antiga (com o 1º candle dentro da conta)" : `Sem o 1º candle do dia: os dados começam às ${d.ini}`;
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const segundaDe = (iso) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
 // Quando há pregões demais para a largura, o gráfico soma por semana (ou mês).
@@ -61,15 +68,16 @@ function agrupar(pontos, modo) {
   return grupos.map(g => ({ ...g, vd: g.temVar ? (g.fator - 1) * 100 : null }));
 }
 const rotuloGrupo = (h) => h.grupo === "mes"
-  ? MESES[+h.date.slice(5, 7) - 1] + "/" + h.date.slice(0, 4) + " · " + h.dias + " pregões"
+  ? MESES[+h.date.slice(5, 7) - 1] + "/" + h.date.slice(0, 4) + " · " + plural(h.dias, "pregão", "pregões")
   : h.grupo === "semana" ? `Semana ${ddmm(h.date)} a ${ddmm(h.ate)} · ${h.dias} ${h.dias > 1 ? "pregões" : "pregão"}` : dataLonga(h.date);
 // "Quem dominou" em linguagem simples: o lado vencedor e a fatia dele (ex.:
 // "Compradores · 61%"). Para um leigo, "47% de força compradora" é menos claro
 // que "Vendedores · 53%".
-const quemDominou = (p) => p == null ? "—" : p === 0.5 ? "Empate · 50%" : p > 0.5 ? `Compradores · ${fmtPct(p)}` : `Vendedores · ${fmtPct(1 - p)}`;
-const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+// Perto de 50% mostra uma casa decimal, para "50%" não aparecer ao lado de "Empate · 50%".
+const pctLado = (f) => Math.round(f * 100) === 50 ? (f * 100).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "%" : fmtPct(f);
+const quemDominou = (p) => p == null ? "—" : p === 0.5 ? "Empate · 50%" : p > 0.5 ? `Compradores · ${pctLado(p)}` : `Vendedores · ${pctLado(1 - p)}`;
 const corPct = (p) => p == null || p === 0.5 ? T.mut : p > 0.5 ? T.green : T.red;
-const fmtVar = (v) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%";
+const fmtVar = (v) => { if (v == null) return "—"; const r = Math.round(v * 100) / 100; return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%"; };
 
 function passoRedondo(bruto) {
   const p = Math.pow(10, Math.floor(Math.log10(Math.max(bruto, 1e-6))));
@@ -131,6 +139,9 @@ function ForcaChart({ diarios }) {
   const n = pontos.length;
   const agrupado = pontos[0] && pontos[0].grupo;
   useEffect(() => { setHover(null); }, [n]);
+  // No toque não há "mouse saiu": a dica some sozinha 2,5 s depois de soltar.
+  const fechaRef = useRef(null);
+  useEffect(() => () => clearTimeout(fechaRef.current), []);
 
   const bruto = Math.max(...pontos.flatMap(p => [p.aa, p.ab]), 1);
   const passo = passoRedondo(bruto / 2.5);
@@ -171,7 +182,8 @@ function ForcaChart({ diarios }) {
       {agrupado && <span style={{ fontSize: 12.5, color: T.gold }}>São muitos dias para caber na tela: cada barra soma {agrupado === "mes" ? "um mês" : "uma semana"}. A tabela mostra dia a dia.</span>}
     </div>
     <div ref={boxRef} style={{ position: "relative", touchAction: "pan-y" }} onMouseMove={onMove} onMouseLeave={() => setHover(null)}
-      onTouchStart={(e) => e.touches[0] && onMove(e.touches[0])} onTouchMove={(e) => e.touches[0] && onMove(e.touches[0])}>
+      onTouchStart={(e) => { clearTimeout(fechaRef.current); if (e.touches[0]) onMove(e.touches[0]); }} onTouchMove={(e) => e.touches[0] && onMove(e.touches[0])}
+      onTouchEnd={() => { clearTimeout(fechaRef.current); fechaRef.current = setTimeout(() => setHover(null), 2500); }}>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block", overflow: "visible" }} role="img"
         aria-label={"Pontos percorridos pelo Ibovespa nos candles de alta (compradores, para cima) e de baixa (vendedores, para baixo) " + (agrupado === "mes" ? "por mês" : agrupado ? "por semana" : "por dia")}>
         {ticks.map((v, i) => (
@@ -198,7 +210,7 @@ function ForcaChart({ diarios }) {
         })}
 
         {pontos.map((p, i) => (i % stepX === 0 || i === n - 1) && (i === n - 1 || n - 1 - i >= stepX / 2) ? (
-          <text key={p.k || p.date} x={cx(i)} y={H - 8} textAnchor="middle" fontSize="12" fill={T.dim} fontFamily={T.mono}>{ddmm(p.date)}</text>
+          <text key={p.k || p.date} x={cx(i)} y={H - 8} textAnchor="middle" fontSize="12" fill={T.dim} fontFamily={T.mono}>{p.grupo === "mes" ? MESES[+p.date.slice(5, 7) - 1] + "/" + p.date.slice(2, 4) : ddmm(p.date)}</text>
         ) : null)}
       </svg>
 
@@ -211,9 +223,10 @@ function ForcaChart({ diarios }) {
           pointerEvents: "none", minWidth: 200, boxShadow: "0 8px 22px rgba(0,0,0,.55)", zIndex: 2,
         }}>
           <div style={{ fontSize: 11.5, color: T.dim, marginBottom: 6, fontFamily: T.mono }}>
-            {rotuloGrupo(h)}{h.parcial ? " · pregão em andamento" : ""}
+            {rotuloGrupo(h)}{h.parcial ? " · ainda não fechado" : ""}
           </div>
           {h.incompleto && <div style={{ fontSize: 11.5, color: T.gold, marginBottom: 4 }}>Dia com dados incompletos (só de {h.ini} a {h.fim})</div>}
+          {!h.grupo && regraAntiga(h) && <div style={{ fontSize: 11.5, color: T.gold, marginBottom: 4 }}>Calculado pela regra antiga: inclui o 1º candle (fora das estatísticas)</div>}
           {[
             [T.green, "Compradores", fmtPts(h.aa) + " pts", plural(h.na, "candle", "candles")],
             [T.red, "Vendedores", fmtPts(h.ab) + " pts", plural(h.nb, "candle", "candles")],
@@ -266,12 +279,21 @@ function MapaHorario({ dias, parcial }) {
     const min = Math.max(1, Math.ceil(todos.length * 0.2));
     return Object.keys(freq).filter(k => freq[k] >= min).sort();
   }, [todos]);
+  // Média de cada horário: pontos médios por dia de cada lado e a força média
+  // dos compradores (média das forças de cada dia — a mesma definição do
+  // indicador "Força média dos compradores"). Dias da regra antiga ficam fora.
   const media = useMemo(() => {
     const m = {};
     for (const k of janelas) {
-      let aa = 0, ab = 0, q = 0;
-      for (const d of base) { const j = d.jan && d.jan[k]; if (j) { aa += j[0]; ab += j[1]; q++; } }
-      m[k] = q ? [aa / q, ab / q] : null;
+      let aa = 0, ab = 0, q = 0, sp = 0, qp = 0;
+      for (const d of base) {
+        const j = d.jan && d.jan[k];
+        if (!j || regraAntiga(d)) continue;
+        aa += j[0]; ab += j[1]; q++;
+        const p = forcaCompra(j[0], j[1]);
+        if (p != null) { sp += p; qp++; }
+      }
+      m[k] = q ? { aa: aa / q, ab: ab / q, p: qp ? sp / qp : null } : null;
     }
     return m;
   }, [base, janelas]);
@@ -281,14 +303,15 @@ function MapaHorario({ dias, parcial }) {
   if (parcial) linhas.unshift(parcial);
   const cols = `52px repeat(${janelas.length}, minmax(0, 1fr))`;
   const fimJanela = (k) => { const [h, m] = k.split(":").map(Number); const t = h * 60 + m + 30; return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0"); };
-  const info = (rotulo, k, v) => setSel({ rotulo, k, aa: v ? v[0] : 0, ab: v ? v[1] : 0, vazio: !v });
-  const selP = sel ? forcaCompra(sel.aa, sel.ab) : null;
+  const info = (rotulo, k, v) => setSel({ rotulo, k, aa: v ? v[0] : 0, ab: v ? v[1] : 0, vazio: !v, p: v ? (v.length > 2 ? v[2] : forcaCompra(v[0], v[1])) : null });
+  const selP = sel ? sel.p : null;
+  const nMedia = base.filter(d => !regraAntiga(d)).length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>Quem domina em cada horário</div>
-        <div style={{ fontSize: 12, color: T.dim }}>cada quadrado = 30 minutos de um dia · a linha Média resume {plural(base.length, "dia", "dias")} do filtro</div>
+        <div style={{ fontSize: 12, color: T.dim }}>cada quadrado = 30 minutos de um pregão · a linha Média resume {plural(nMedia, "pregão", "pregões")} do filtro</div>
       </div>
 
       <div role="group" aria-label="Domínio comprador ou vendedor por janela de 30 minutos" style={{ display: "grid", gridTemplateColumns: cols, gap: 2 }}>
@@ -301,12 +324,12 @@ function MapaHorario({ dias, parcial }) {
 
         <div style={{ fontSize: 11.5, color: T.gold, fontWeight: 700, display: "flex", alignItems: "center" }}>Média</div>
         {janelas.map(k => {
-          const v = media[k], p = v ? forcaCompra(v[0], v[1]) : null;
+          const m = media[k], p = m ? m.p : null, v = m ? [m.aa, m.ab, m.p] : null;
           const ativo = sel && sel.rotulo === "Média" && sel.k === k;
           return (
             <button key={k} className="fh-btn" onMouseEnter={() => info("Média", k, v)} onFocus={() => info("Média", k, v)} onClick={() => info("Média", k, v)}
               aria-label={`Média ${k}: ${quemDominou(p)}`}
-              style={{ height: 30, padding: 0, borderRadius: 4, border: ativo ? "1px solid " + T.text : "1px solid " + T.lineGold, background: v ? corDominio(v[0], v[1]) : T.inset, color: T.text, fontSize: 10.5, fontFamily: T.mono, fontWeight: 700, minWidth: 0, overflow: "hidden" }}>
+              style={{ height: 30, padding: 0, borderRadius: 4, border: ativo ? "1px solid " + T.text : "1px solid " + T.lineGold, background: p != null ? corDominio(p, 1 - p) : T.inset, color: T.text, fontSize: p != null && Math.round(p * 100) >= 100 ? 9 : 10.5, fontFamily: T.mono, fontWeight: 700, minWidth: 0, overflow: "hidden" }}>
               {p == null ? "" : Math.round(p * 100)}
             </button>
           );
@@ -322,14 +345,14 @@ function MapaHorario({ dias, parcial }) {
       <div style={{ minHeight: 22, fontSize: 12.5, color: T.mut, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         {sel ? (
           <>
-            <b style={{ color: T.text, fontFamily: T.mono }}>{sel.rotulo === "Média" ? "Média dos dias" : sel.rotulo} · {sel.k}–{fimJanela(sel.k)}</b>
+            <b style={{ color: T.text, fontFamily: T.mono }}>{sel.rotulo === "Média" ? "Média por pregão" : sel.rotulo} · {sel.k}–{fimJanela(sel.k)}</b>
             {sel.vazio ? <span>sem candles nesse horário</span> : <>
               <span><span style={{ color: T.green }}>■</span> compradores {fmtPts(sel.aa)} pts</span>
               <span><span style={{ color: T.red }}>■</span> vendedores {fmtPts(sel.ab)} pts</span>
               <span>dominou: <b style={{ color: corPct(selP) }}>{quemDominou(selP)}</b></span>
             </>}
           </>
-        ) : <span style={{ color: T.dim }}>Passe o mouse ou toque num quadrado para ver os números. Na linha Média, o número é a força dos compradores naquele horário: acima de 50, os compradores costumam dominar; abaixo, os vendedores.</span>}
+        ) : <span style={{ color: T.dim }}>Passe o mouse ou toque num quadrado para ver os números. Na linha Média, o número é a força média dos compradores naquele horário: acima de 50, os compradores costumam dominar; abaixo, os vendedores. A janela das 10h começa no 2º candle (o 1º é a abertura).</span>}
       </div>
 
       {/* Legenda da escala divergente */}
@@ -341,7 +364,7 @@ function MapaHorario({ dias, parcial }) {
           ))}
         </span>
         <span>Compradores dominam</span>
-        <span style={{ marginLeft: 6 }}>· cinza = empate</span>
+        <span style={{ marginLeft: 6 }}>· cinza = equilíbrio</span>
       </div>
     </div>
   );
@@ -351,12 +374,12 @@ function Linha({ d, janelas, sel, info }) {
   const rotulo = ddmm(d.date) + (d.parcial ? "*" : "");
   return (
     <>
-      <div style={{ fontSize: 11, color: d.parcial ? T.gold : T.mut, fontFamily: T.mono, display: "flex", alignItems: "center" }} title={d.parcial ? "Hoje — pregão em andamento" : d.incompleto ? "Dia com dados incompletos" : dataLonga(d.date)}>{rotulo}{d.incompleto ? "†" : ""}</div>
+      <div style={{ fontSize: 11, color: d.parcial ? T.gold : T.mut, fontFamily: T.mono, display: "flex", alignItems: "center" }} title={d.parcial ? "Hoje — ainda não fechado" : d.incompleto ? "Dia com dados incompletos" : regraAntiga(d) ? "Calculado pela regra antiga" : dataLonga(d.date)}>{rotulo}{d.incompleto ? "†" : regraAntiga(d) ? "‡" : ""}</div>
       {janelas.map(k => {
         const v = d.jan && d.jan[k];
         const ativo = sel && sel.rotulo === rotulo && sel.k === k;
         return (
-          <button key={k} type="button" className="fh-btn" onMouseEnter={() => info(rotulo, k, v)} onFocus={() => info(rotulo, k, v)} onClick={() => info(rotulo, k, v)}
+          <button key={k} type="button" tabIndex={-1} className="fh-btn" onMouseEnter={() => info(rotulo, k, v)} onFocus={() => info(rotulo, k, v)} onClick={() => info(rotulo, k, v)}
             aria-label={`${ddmm(d.date)} ${k}: ${v ? quemDominou(forcaCompra(v[0], v[1])) : "sem candles"}`}
             style={{ height: 18, padding: 0, minWidth: 0, borderRadius: 3, background: v ? corDominio(v[0], v[1]) : "transparent", border: ativo ? "1px solid " + T.text : v ? "1px solid transparent" : "1px dashed " + T.line, opacity: d.parcial ? 0.6 : 1 }} />
         );
@@ -364,6 +387,32 @@ function Linha({ d, janelas, sel, info }) {
     </>
   );
 }
+
+// Colunas da tabela e o que cada uma significa (dica no título e no bloco
+// "O que é cada coluna?", que funciona também no celular).
+const COLUNAS = [
+  ["DIA"],
+  ["COMPRADORES (PTS)", "Soma dos pontos percorridos nos candles de 5 min de alta (sem o 1º candle do dia)."],
+  ["VENDEDORES (PTS)", "Soma dos pontos percorridos nos candles de 5 min de baixa (sem o 1º candle do dia)."],
+  ["DIFERENÇA", "Compradores − vendedores, em pontos."],
+  ["QUEM DOMINOU", "O lado que percorreu mais pontos e a fatia dele no total."],
+  ["CANDLES ALTA / BAIXA", "Quantos candles de 5 min fecharam em alta e em baixa (sem contar o 1º do dia)."],
+  ["ABERTURA", "Quanto o índice andou do fechamento da véspera até o fim do 1º candle do dia (o gap). Fica fora da conta de compradores x vendedores."],
+  ["VARIAÇÃO DO IBOV", "Fechamento do dia contra o fechamento do pregão anterior."],
+];
+
+// Fora do componente: declarado dentro, viraria um componente novo a cada
+// render e os botões perderiam o foco do teclado a cada clique.
+const Toggle = ({ opcoes, valor, set }) => (
+  <div role="group" aria-label="Período" style={{ display: "flex", flexWrap: "wrap", maxWidth: "100%", background: T.inset, border: "1px solid " + T.line, borderRadius: 8, padding: 2, gap: 2 }}>
+    {opcoes.map(o => (
+      <button key={String(o.k)} className="fh-btn" onClick={() => set(o.k)} aria-pressed={valor === o.k}
+        style={{ background: valor === o.k ? T.goldSoft : "transparent", color: valor === o.k ? T.gold : T.mut, border: "1px solid " + (valor === o.k ? T.lineGold : "transparent"), padding: "5px 11px", fontSize: 12.5 }}>
+        {o.r}
+      </button>
+    ))}
+  </div>
+);
 
 export default function EstudoFluxo() {
   const [dados, setDados] = useState(null);
@@ -395,8 +444,7 @@ export default function EstudoFluxo() {
   const parcialFull = useMemo(() => {
     if (!parcialBruto) return null;
     const ant = serie.length ? serie[serie.length - 1] : null;
-    const antOk = ant && ant.date < parcialBruto.date ? ant : null;
-    return comAbertura({ ...parcialBruto, parcial: true, vd: antOk && antOk.c && parcialBruto.c ? ((parcialBruto.c - antOk.c) / antOk.c) * 100 : null }, antOk);
+    return { ...comVariacao([parcialBruto])[0], parcial: true };
   }, [parcialBruto, serie]);
 
   const dias = useMemo(() => {
@@ -411,16 +459,19 @@ export default function EstudoFluxo() {
   // Estatísticas do filtro (só pregões fechados).
   const stats = useMemo(() => {
     if (!dias.length) return null;
-    const ps = dias.map(d => forcaCompra(d.aa, d.ab)).filter(p => p != null);
+    const validos = dias.filter(d => !regraAntiga(d));
+    if (!validos.length) return null;
+    const ps = validos.map(d => forcaCompra(d.aa, d.ab)).filter(p => p != null);
     const compra = ps.filter(p => p > 0.5).length, venda = ps.filter(p => p < 0.5).length;
     // Dia seguinte: o lado que dominou um pregão "continuou" no pregão seguinte
     // (o IBOV fechou para o mesmo lado contra o fechamento anterior)? Medido
     // contra o PRÓXIMO dia — não é tautológico como comparar com o próprio dia.
     const idx = new Map(serie.map((d, i) => [d.date, i]));
     let segue = 0, pares = 0;
-    for (const d of dias) {
+    for (const d of validos) {
       const lado = ladoDe(forcaCompra(d.aa, d.ab)), prox = serie[idx.get(d.date) + 1];
-      if (lado === "neutro" || !prox || prox.vd == null || prox.vd === 0) continue;
+      // Só vale se o próximo guardado for MESMO o pregão seguinte (dAnt).
+      if (lado === "neutro" || !prox || prox.dAnt !== d.date || prox.vd == null || prox.vd === 0) continue;
       pares++; if ((lado === "compra") === (prox.vd > 0)) segue++;
     }
     return { n: ps.length, compra, venda, media: ps.length ? ps.reduce((s, p) => s + p, 0) / ps.length : null, segue: pares >= 5 ? segue / pares : null, pares };
@@ -430,6 +481,7 @@ export default function EstudoFluxo() {
   const sequencia = useMemo(() => {
     let seq = 0, lado = null;
     for (let i = serie.length - 1; i >= 0; i--) {
+      if (regraAntiga(serie[i])) break;
       const l = ladoDe(forcaCompra(serie[i].aa, serie[i].ab));
       if (l === "neutro") break;
       if (lado == null) lado = l;
@@ -439,16 +491,6 @@ export default function EstudoFluxo() {
     return { seq, lado };
   }, [serie]);
 
-  const Toggle = ({ opcoes, valor, set }) => (
-    <div style={{ display: "flex", background: T.inset, border: "1px solid " + T.line, borderRadius: 8, padding: 2, gap: 2 }}>
-      {opcoes.map(o => (
-        <button key={String(o.k)} className="fh-btn" onClick={() => set(o.k)} aria-pressed={valor === o.k}
-          style={{ background: valor === o.k ? T.goldSoft : "transparent", color: valor === o.k ? T.gold : T.mut, border: "1px solid " + (valor === o.k ? T.lineGold : "transparent"), padding: "5px 11px", fontSize: 12.5 }}>
-          {o.r}
-        </button>
-      ))}
-    </div>
-  );
 
   if (carregando && !dados) return <Loading label="Carregando compradores x vendedores..." />;
   if (erro && !dados) return <Banner tone="red">{erro} <button className="fh-btn" onClick={() => carregar(false)} style={{ background: "transparent", border: "none", color: T.gold, textDecoration: "underline", padding: 0, marginLeft: 6 }}>tentar de novo</button></Banner>;
@@ -484,7 +526,7 @@ export default function EstudoFluxo() {
       {/* Leitura rápida do pregão mais recente (independe do filtro) */}
       {ultimo && (
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "10px 14px", borderRadius: 10, background: T.inset, border: "1px solid " + T.line }}>
-          <span style={{ fontSize: 12.5, color: T.mut }}>{ultimo.parcial ? "Hoje até agora" : "Último pregão"} · <span style={{ fontFamily: T.mono }}>{ddmm(ultimo.date)}</span></span>
+          <span style={{ fontSize: 12.5, color: T.mut }}>{ultimo.parcial ? "Hoje até agora (ainda não fechado)" : "Último pregão"} · <span style={{ fontFamily: T.mono }}>{ddmm(ultimo.date)}</span></span>
           <span style={{ flex: "1 1 160px", display: "flex", height: 10, borderRadius: 5, overflow: "hidden", gap: 2, minWidth: 120 }} aria-hidden="true">
             <span style={{ width: (pu == null ? 50 : pu * 100) + "%", background: pu == null ? T.line : T.green }} />
             <span style={{ flex: 1, background: pu == null ? T.line : T.red }} />
@@ -504,16 +546,7 @@ export default function EstudoFluxo() {
         <div className="fh-scroll-x">
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
-              <tr>{[
-                ["DIA"],
-                ["COMPRADORES (PTS)", "Soma dos pontos percorridos nos candles de 5 min de alta"],
-                ["VENDEDORES (PTS)", "Soma dos pontos percorridos nos candles de 5 min de baixa"],
-                ["DIFERENÇA", "Compradores − vendedores, em pontos"],
-                ["QUEM DOMINOU", "O lado que percorreu mais pontos e a fatia dele no total"],
-                ["CANDLES ALTA / BAIXA", "Quantos candles de 5 min fecharam em alta e em baixa (sem contar o 1º do dia)"],
-                ["ABERTURA", "Quanto o índice andou da véspera até o fim do 1º candle do dia (o gap). Fica fora da conta de compradores x vendedores"],
-                ["VARIAÇÃO DO IBOV", "Fechamento do dia contra o do dia anterior"],
-              ].map(([th, dica], i) => (
+              <tr>{COLUNAS.map(([th, dica], i) => (
                 <th key={i} title={dica} style={{ textAlign: i ? "right" : "left", padding: "8px 10px", fontSize: 10.5, letterSpacing: 0.4, color: T.dim, borderBottom: "1px solid " + T.line, fontWeight: 600, whiteSpace: "nowrap", cursor: dica ? "help" : "default" }}>{th}</th>
               ))}</tr>
             </thead>
@@ -523,14 +556,14 @@ export default function EstudoFluxo() {
                 return (
                   <tr key={d.date}>
                     <td style={{ ...td, textAlign: "left", color: d.parcial ? T.gold : T.mut }} title={d.incompleto ? `Dados incompletos: só de ${d.ini} a ${d.fim}` : undefined}>
-                      {ddmm(d.date)}/{String(d.date).slice(0, 4)}{d.parcial ? " *" : d.incompleto ? " †" : ""}
+                      {ddmm(d.date)}/{String(d.date).slice(0, 4)}{d.parcial ? " *" : d.incompleto ? " †" : regraAntiga(d) ? " ‡" : ""}
                     </td>
                     <td style={{ ...td, color: T.text }}>{fmtPts(d.aa)}</td>
                     <td style={{ ...td, color: T.text }}>{fmtPts(d.ab)}</td>
                     <td style={{ ...td, color: T.text, fontWeight: 700 }}>{fmtSaldo(d.aa - d.ab)}</td>
                     <td style={{ ...td, color: corPct(p), fontWeight: 700 }}>{quemDominou(p)}</td>
                     <td style={{ ...td, color: T.dim }}>{d.na} / {d.nb}</td>
-                    <td style={{ ...td, color: T.dim }}>{fmtAbertura(d)}</td>
+                    <td style={{ ...td, color: T.dim }} title={d.abMov == null ? porqueSemAbertura(d) : undefined}>{fmtAbertura(d)}</td>
                     <td style={{ ...td, color: T.dim }}>{fmtVar(d.vd)}</td>
                   </tr>
                 );
@@ -538,9 +571,17 @@ export default function EstudoFluxo() {
             </tbody>
           </table>
           <div style={{ fontSize: 11.5, color: T.dim, marginTop: 6 }}>
-            {parcial ? "* hoje, com o pregão ainda em andamento (não entra nas contas abaixo). " : ""}† dia com dados incompletos (faltaram candles no começo ou no fim).
-            Passe o mouse nos títulos das colunas para ver o que cada uma significa.
+            {parcial ? "* hoje, ainda não fechado (não entra nas contas abaixo). " : ""}† dia com dados incompletos (faltaram candles no começo ou no fim).
+            {pontos.some(regraAntiga) ? " ‡ dia calculado pela regra antiga, com o 1º candle dentro da conta (fica fora das estatísticas)." : ""}
           </div>
+          <details style={{ marginTop: 8, fontSize: 12.5, color: T.mut }}>
+            <summary style={{ cursor: "pointer", color: T.gold, fontWeight: 600 }}>O que é cada coluna?</summary>
+            <dl style={{ margin: "8px 0 0", display: "grid", gap: 6 }}>
+              {COLUNAS.filter(c => c[1]).map(([c, dica]) => (
+                <div key={c}><dt style={{ display: "inline", fontWeight: 700, color: T.text }}>{(c.charAt(0) + c.slice(1).toLowerCase()).replace("ibov", "Ibovespa")}: </dt><dd style={{ display: "inline", margin: 0 }}>{dica}</dd></div>
+              ))}
+            </dl>
+          </details>
         </div>
       ) : (
         <ForcaChart diarios={pontos} />
@@ -552,7 +593,7 @@ export default function EstudoFluxo() {
           <Stat label="Dias dos vendedores" value={`${stats.venda} de ${stats.n}`} tone="red" />
           <Stat label="Força média dos compradores" value={fmtPct(stats.media)} tone={stats.media > 0.5 ? "green" : stats.media < 0.5 ? "red" : "text"} />
           <Stat label="No dia seguinte, foi junto?" value={stats.segue == null ? "—" : fmtPct(stats.segue)} tone="gold" />
-          <Stat label="Sequência atual" value={sq.seq ? `${plural(sq.seq, "dia", "dias")} ${sq.lado === "compra" ? "comprador" + (sq.seq > 1 ? "es" : "") : "vendedor" + (sq.seq > 1 ? "es" : "")}` : "—"} tone={sq.lado === "compra" ? "green" : sq.lado === "venda" ? "red" : "text"} />
+          <Stat label="Sequência atual" value={sq.seq ? (sq.seq > 1 ? `${sq.seq} dias seguidos dos ${sq.lado === "compra" ? "compradores" : "vendedores"}` : `1 dia dos ${sq.lado === "compra" ? "compradores" : "vendedores"}`) : "—"} tone={sq.lado === "compra" ? "green" : sq.lado === "venda" ? "red" : "text"} />
         </div>
       )}
 
@@ -563,11 +604,11 @@ export default function EstudoFluxo() {
         <div>
           O pregão é dividido em <b style={{ color: T.mut }}>candles de 5 minutos</b>. Somamos quantos pontos o Ibovespa percorreu
           (da mínima à máxima de cada candle) nos candles de <b style={{ color: T.green }}>alta</b> — o lado dos compradores — e nos
-          de <b style={{ color: T.red }}>baixa</b> — o lado dos vendedores. Quem somar mais pontos, dominou o dia.
+          de <b style={{ color: T.red }}>baixa</b> — o lado dos vendedores. Quem somar mais pontos domina o dia.
         </div>
         <div>
           <b style={{ color: T.mut }}>O 1º candle do dia fica de fora.</b> O Ibovespa abre calculado com os preços da véspera e, nos
-          primeiros minutos, salta para os preços do dia conforme as ações abrem. Esse 1º candle costuma ser gigante (às vezes
+          primeiros minutos, salta para os preços do dia conforme as ações abrem. Esse 1º candle pode ser enorme (às vezes
           milhares de pontos) e decidiria o dia sozinho. Ele aparece à parte como <b style={{ color: T.mut }}>Abertura</b>, e a conta
           de compradores x vendedores mede só a disputa durante o pregão.
         </div>

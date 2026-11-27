@@ -28,6 +28,9 @@
 //   ini/fim     horário da primeira e da última barra
 //   jan         janelas de 30 min: { "10:00": [aa, ab], ... }
 //   abertura    o 1º candle do dia, À PARTE: { hhmm, o, h, l, c }
+//   cAnt/dAnt   fechamento e data do pregão ANTERIOR, tirados da mesma resposta
+//               contínua da fonte (garante que é mesmo o pregão anterior, e não
+//               só o último dia que por acaso estava guardado)
 //   incompleto  true quando faltam barras no começo ou no fim do pregão
 //   v           versão da regra de cálculo (ver VERSAO)
 //
@@ -37,8 +40,10 @@
 // (às vezes milhares de pontos — 10x um candle normal) e decidiria o dia
 // sozinho. Ele é guardado separado e a tela o mostra como "Abertura". As
 // somas de compradores x vendedores medem só a disputa DURANTE o pregão.
-// Só vale quando o dia tem o começo (1ª barra até ABRE_ATE); num dia cortado,
-// a 1ª barra que veio não é a abertura.
+// Só vale quando o dia tem o começo de verdade: na resposta da fonte ele vem
+// depois de dados do pregão anterior (então nada foi cortado — vale também
+// para pregão que abre tarde, como a Quarta-feira de Cinzas às 13h), ou, se é
+// o dia mais antigo da resposta, a 1ª barra é até ABRE_ATE.
 //
 // REGRAS DE GRAVAÇÃO:
 //   • Hoje só é gravado depois das 18h30 (o pregão fecha às 17h/18h e a fonte
@@ -70,10 +75,15 @@ export const SALTO_MAX = 0.10;
 // Versão do cálculo do resumo. Dias gravados com versão menor são recalculados
 // quando a fonte ainda os tiver (janela de ~7 dias), mesmo sem barras novas.
 //   1: 1ª versão · 2: 1º candle do dia separado como "abertura"
-export const VERSAO = 2;
+//   3: fechamento do pregão anterior (cAnt) e abertura tardia reconhecida
+export const VERSAO = 3;
 export const MIN_BARRAS = 24;           // dia fechado com menos de 2h de barras não é gravado
 export const ABRE_ATE = "10:10";        // primeira barra depois disso = começo faltando
 export const FECHA_DESDE = "16:45";     // última barra antes disso = fim faltando
+// ...ou 20 min antes do fim dos outros pregões da mesma resposta (o horário de
+// fechamento da B3 muda com o horário de verão americano: 17h ou 18h).
+const FOLGA_FIM_MIN = 20;
+const minutos = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return h * 60 + m; };
 const RANGES = ["7d", "5d", "2d", "1d"]; // do mais longo ao mais curto que a fonte aceitar
 
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -122,16 +132,19 @@ export function normalizarBarras(hist) {
 export function saoDe5Min(barras) {
   const gaps = [];
   for (let i = 1; i < barras.length; i++) if (barras[i].data === barras[i - 1].data) gaps.push(barras[i].ms - barras[i - 1].ms);
-  if (gaps.length < 5) return false;
+  if (!gaps.length) return false;    // diário: nenhum par no mesmo dia
   gaps.sort((a, b) => a - b);
   const med = gaps[Math.floor(gaps.length / 2)];
   return med >= 240000 && med <= 360000;
 }
 
-// Resumo de um pregão a partir das barras dele (já em ordem).
-export function resumoDoDia(barras) {
+// Resumo de um pregão a partir das barras dele (já em ordem). `inicioReal`:
+// a fonte entregou o começo do dia (ver "O 1º CANDLE FICA FORA DA CONTA").
+export function resumoDoDia(barras, { inicioReal = false } = {}) {
   const r = { v: VERSAO, n: 0, na: 0, nb: 0, nn: 0, aa: 0, ab: 0, an: 0, ca: 0, cb: 0, o: null, h: null, l: null, c: null, ini: null, fim: null, jan: {}, abertura: null };
-  const temAbertura = barras.length > 1 && barras[0].hhmm <= ABRE_ATE;
+  // Mesmo com uma barra só (hoje, logo após a abertura) ela é a abertura: o
+  // gap não pode decidir "quem domina" o dia.
+  const temAbertura = barras.length >= 1 && (inicioReal || barras[0].hhmm <= ABRE_ATE);
   barras.forEach((b, i) => {
     if (r.o == null) { r.o = b.o; r.ini = b.hhmm; }
     r.n++; r.c = b.c; r.fim = b.hhmm;
@@ -163,11 +176,22 @@ export function incorporar(dias, parcialAtual, barras, agora = new Date()) {
   const hoje = q.data, fechouHoje = q.hhmm >= FECHADO_APOS;
   const porDia = agruparPorDia(barras);
   const datas = Object.keys(porDia).sort();
-  const resumos = Object.fromEntries(datas.map(d => [d, resumoDoDia(porDia[d])]));
+  // Um dia que vem DEPOIS de barras de outra data na mesma resposta tem o
+  // começo garantido, e a última barra da data anterior é o fechamento do
+  // pregão anterior.
+  const resumos = {};
+  datas.forEach((d, i) => {
+    const ant = i > 0 ? porDia[datas[i - 1]] : null;
+    const res = resumoDoDia(porDia[d], { inicioReal: !!ant });
+    if (ant) { res.cAnt = r2(ant[ant.length - 1].c); res.dAnt = datas[i - 1]; }
+    resumos[d] = res;
+  });
   // O dia mais antigo da resposta pode vir cortado pelo começo da janela da
   // fonte ("últimos 7 dias" contados a partir de agora). Barras soltas de um
   // dia anterior não contam como "o mais antigo".
   const maisAntigo = datas.find(d => resumos[d].n >= MIN_BARRAS);
+  // Horário de fim de referência: o mais tardio entre os pregões completos da resposta.
+  const fimRef = datas.filter(d => resumos[d].n >= MIN_BARRAS && (d < hoje || fechouHoje)).reduce((m, d) => Math.max(m, minutos(resumos[d].fim)), 0);
   const out = { gravar: {}, parcial: null, novos: 0, regravados: 0, ignorados: [] };
   for (const data of datas) {
     if (data > hoje) continue;                                // relógio da fonte adiantado
@@ -175,8 +199,10 @@ export function incorporar(dias, parcialAtual, barras, agora = new Date()) {
     if (data === hoje && !fechouHoje) { out.parcial = { date: data, ...res }; continue; }
     if (res.n < MIN_BARRAS) { out.ignorados.push(data + ": só " + res.n + " barras"); continue; }
     if (data === maisAntigo && res.ini > ABRE_ATE && !dias[data]) { out.ignorados.push(data + ": começo cortado pela janela da fonte"); continue; }
-    if (res.ini > ABRE_ATE || res.fim < FECHA_DESDE) res.incompleto = true;
+    if ((!res.dAnt && res.ini > ABRE_ATE) || res.fim < FECHA_DESDE || (fimRef && minutos(res.fim) < fimRef - FOLGA_FIM_MIN)) res.incompleto = true;
     const atual = dias[data];
+    // Sem o pregão anterior nesta resposta: mantém o que já se sabia dele.
+    if (res.cAnt == null && atual && atual.cAnt != null) { res.cAnt = atual.cAnt; res.dAnt = atual.dAnt; }
     if (!atual) { out.gravar[data] = res; out.novos++; }
     // Regrava com MAIS barras; ou com as mesmas, se o dia foi calculado por
     // uma regra mais antiga (ver VERSAO). Nunca com menos.
@@ -255,10 +281,14 @@ export async function coletarFluxo(redis, { force = false, agora = new Date() } 
   if (!force && (meta.updatedAt || meta.tentativa) && desde < FRESH_MS) return { ok: true, cached: true, updatedAt: meta.updatedAt || null };
   if (force === "manual" && desde < REFRESH_MIN_MS) return { ok: true, cached: true, updatedAt: meta.updatedAt || null };
 
+  const ficha = Date.now() + ":" + Math.random().toString(36).slice(2);
   let trava = null;
-  try { trava = await redis.set(KEY_LOCK, Date.now(), { nx: true, px: LOCK_MS }); } catch (_) { trava = null; }
+  try { trava = await redis.set(KEY_LOCK, ficha, { nx: true, px: LOCK_MS }); } catch (_) { trava = null; }
   if (!trava) return { ok: true, cached: true, emAndamento: true, updatedAt: meta.updatedAt || null };
   try {
+    // Outra coleta pode ter terminado entre a 1ª leitura e a trava: relê.
+    try { meta = await lerMeta(redis); } catch (e) { return { ok: false, error: "leitura do banco falhou: " + (e && e.message || e) }; }
+    if (!force && meta.updatedAt && Date.now() - meta.updatedAt < FRESH_MS) return { ok: true, cached: true, updatedAt: meta.updatedAt };
     let dias;
     try { dias = await lerDias(redis); }
     catch (e) { return { ok: false, error: "leitura do banco falhou: " + (e && e.message || e) }; }
@@ -293,7 +323,8 @@ export async function coletarFluxo(redis, { force = false, agora = new Date() } 
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
   } finally {
-    try { await redis.del(KEY_LOCK); } catch (_) {}
+    // Só libera a trava se ela ainda for desta coleta (pode ter expirado).
+    try { if ((await redis.get(KEY_LOCK)) === ficha) await redis.del(KEY_LOCK); } catch (_) {}
   }
 }
 
@@ -314,7 +345,9 @@ export default async function handler(req, res) {
   const hoje = horaBRT(new Date()).data;
   const p = estado.meta.parcial;
   const dias = Object.keys(estado.dias).sort().map(d => ({ date: d, ...estado.dias[d] }));
-  if (res.setHeader) res.setHeader("Cache-Control", manual ? "no-store" : "public, s-maxage=60, stale-while-revalidate=300");
+  // Cache curto na CDN; nunca para o "Atualizar" nem para uma resposta com
+  // falha da fonte (senão todos veriam o aviso de falha por minutos).
+  if (res.setHeader) res.setHeader("Cache-Control", manual || (coleta && coleta.ok === false) ? "no-store" : "public, s-maxage=30, stale-while-revalidate=60");
   return res.status(200).json({
     ok: true, dias,
     // Parcial de outro dia (a coleta do fechamento falhou) não é "hoje, em andamento".
