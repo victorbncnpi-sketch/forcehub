@@ -36,6 +36,7 @@ const META_ATENCAO = 0.80; // >= 80% do ritmo necessário: amarelo (abaixo: verm
 const num = (v) => (typeof v === "number" && isFinite(v)) ? v : null;
 const pos = (v) => { const n = num(v); return n != null && n > 0 ? n : null; };
 const round2 = (v) => v == null ? null : Math.round(v * 100) / 100;
+const clamp = (v, min, max) => Math.min(max == null ? v : max, Math.max(min == null ? v : min, v));
 
 // Formatação pt-BR para os textos que vão gravados no envio (violações, avisos
 // e alertas). Eles são lidos como estão na tela, então já saem daqui prontos.
@@ -43,27 +44,86 @@ const brl = (v) => v == null ? "—" : (v < 0 ? "−R$ " : "R$ ") + Math.abs(v).
 const dmy = (iso) => { const p = String(iso || "").split("-"); return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(iso || "—"); };
 
 // ─── Plano: campos calculados ────────────────────────────────────────────────
-// São os quatro derivados do COMANDO 1, mais o ganho por operação (usado na
-// projeção e no Quadro). Nunca são gravados no plano: recalculamos sempre, para
-// que um plano antigo não carregue número derivado de fórmula antiga.
+// Derivados do plano. Nunca são gravados: recalculamos sempre, para que um
+// plano antigo não carregue número derivado de fórmula antiga.
+//
+// PARCIAL: com parcial, a posição de N contratos sai em duas pernas — P na
+// parcial (pontosParcial) e N−P no alvo final (pontosAlvo). O ganho da
+// operação vencedora é a soma das duas; o risco continua sendo a posição
+// INTEIRA no stop (a perda acontece antes de a parcial sair). Sem parcial,
+// tudo se reduz às contas de sempre (payoff = alvo ÷ stop).
+//
+// META DIÁRIA x EXPECTATIVA: a expectativa diária é o que a matemática do plano
+// entrega em média (operações/dia × [acerto × ganho − erro × risco]), com as
+// travas do dia (ganho alvo e limite de prejuízo). O que passa da meta é a
+// GORDURA — a sobra que "financia" os stops do ciclo.
+export const MARGEM_POR_CONTRATO = 1500;   // R$ de margem por contrato (regra do mentor)
+
+export function parcialDoPlano(plano) {
+  const p = plano || {};
+  const ctr = pos(p.contratos), P = pos(p.contratosParcial), pts = pos(p.pontosParcial);
+  if (!p.fazParcial || !ctr || !P || !pts || P >= ctr) return null;
+  return { contratos: P, pontos: pts, contratosFinal: ctr - P };
+}
+
 export function camposCalculados(plano) {
   const p = plano || {};
   const valorPonto = pos(p.valorPonto) || 0;
   const contratos = pos(p.contratos) || 0;
   const pontosAlvo = pos(p.pontosAlvo) || 0;
   const pontosStop = pos(p.pontosStop) || 0;
+  const parcial = parcialDoPlano(p);
   const riscoPorOperacao = round2(pontosStop * contratos * valorPonto);
-  const ganhoPorOperacao = round2(pontosAlvo * contratos * valorPonto);
+  const ganhoParcial = parcial ? round2(parcial.contratos * parcial.pontos * valorPonto) : 0;
+  const ganhoAlvoFinal = round2((parcial ? parcial.contratosFinal : contratos) * pontosAlvo * valorPonto);
+  const ganhoPorOperacao = round2(ganhoParcial + ganhoAlvoFinal);
   const prejuizoDiarioLimite = pos(p.prejuizoDiarioLimite);
   const dias = pos(p.diasPrevistosOperando);
+  const ganhoDiarioNecessario = (dias && pos(p.metaMensal)) ? round2(p.metaMensal / dias) : null;
+
+  // Expectativa (com o acerto alvo do plano) e gordura sobre a meta diária.
+  const w = (num(p.winRateAlvo) != null && p.winRateAlvo > 0 && p.winRateAlvo < 1) ? p.winRateAlvo : null;
+  const opsDia = pos(p.operacoesDia);
+  const expectativaPorOperacao = (w != null && riscoPorOperacao > 0 && ganhoPorOperacao > 0)
+    ? round2(w * ganhoPorOperacao - (1 - w) * riscoPorOperacao) : null;
+  const alvoDia = pos(p.ganhoDiarioAlvo);
+  const expectativaDiaria = (expectativaPorOperacao != null && opsDia)
+    ? round2(clamp(opsDia * expectativaPorOperacao, prejuizoDiarioLimite ? -prejuizoDiarioLimite : null, alvoDia || null)) : null;
+  const metaDiaria = pos(p.metaDiaria) || ganhoDiarioNecessario;
+  const gorduraDiaria = (expectativaDiaria != null && metaDiaria) ? round2(expectativaDiaria - metaDiaria) : null;
+  // Acerto mínimo para a meta: ops × (w·G − (1−w)·R) = meta  ⇒  w = (meta/ops + R) / (G + R).
+  const acertoParaMeta = (metaDiaria && opsDia && riscoPorOperacao > 0 && ganhoPorOperacao > 0)
+    ? round2((metaDiaria / opsDia + riscoPorOperacao) / (ganhoPorOperacao + riscoPorOperacao)) : null;
+
   return {
-    payoff: pontosStop > 0 ? round2(pontosAlvo / pontosStop) : null,
+    payoff: riscoPorOperacao > 0 && ganhoPorOperacao > 0 ? round2(ganhoPorOperacao / riscoPorOperacao) : null,
     riscoPorOperacao,
     ganhoPorOperacao,
     maxOperacoesPerdedorasDia: (riscoPorOperacao > 0 && prejuizoDiarioLimite)
       ? Math.floor(prejuizoDiarioLimite / riscoPorOperacao) : null,
-    ganhoDiarioNecessario: (dias && pos(p.metaMensal)) ? round2(p.metaMensal / dias) : null,
+    ganhoDiarioNecessario,
+    // Parcial (null sem parcial): as duas pernas e a média de pontos que a
+    // posição inteira realiza quando tudo dá certo.
+    parcial: parcial ? {
+      contratos: parcial.contratos, pontos: parcial.pontos, contratosFinal: parcial.contratosFinal,
+      ganhoParcial, ganhoAlvoFinal,
+      alvoMedioPontos: contratos ? round2((parcial.contratos * parcial.pontos + parcial.contratosFinal * pontosAlvo) / contratos) : null,
+    } : null,
+    alvoMedioPontos: parcial && contratos ? round2((parcial.contratos * parcial.pontos + parcial.contratosFinal * pontosAlvo) / contratos) : (pontosAlvo || null),
+    expectativaPorOperacao, expectativaDiaria,
+    metaDiaria: metaDiaria || null, metaDiariaOrigem: pos(p.metaDiaria) ? "plano" : (ganhoDiarioNecessario ? "meta_mensal" : null),
+    gorduraDiaria,
+    gorduraCiclo: gorduraDiaria != null && dias ? round2(gorduraDiaria * dias) : null,
+    // Quantos stops inteiros a gordura do ciclo paga (só quando há gordura).
+    stopsFinanciados: gorduraDiaria > 0 && dias && riscoPorOperacao > 0 ? Math.floor((gorduraDiaria * dias) / riscoPorOperacao) : null,
+    acertoParaMeta,
   };
+}
+
+// Máximo TEÓRICO de contratos que a margem comporta (margem ÷ R$ 1.500).
+export function contratosPelaMargem(margem) {
+  const m = pos(margem);
+  return m ? Math.floor(m / MARGEM_POR_CONTRATO) : null;
 }
 
 // ─── Sessão Zero: coerência do plano ─────────────────────────────────────────
@@ -91,9 +151,31 @@ export function avisosDoPlano(plano, diagnostico) {
     if (pct > 2) {
       out.push({
         tipo: "risco_elevado", tom: "red",
-        texto: `Risco elevado para o capital: cada operação arrisca ${brl(c.riscoPorOperacao)}, ou ${pct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% do capital operacional (referência: até 2%).`,
+        texto: `Risco elevado para a margem: cada operação arrisca ${brl(c.riscoPorOperacao)}, ou ${pct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% da margem para operar (referência: até 2%).`,
       });
     }
+  }
+  const maxMargem = contratosPelaMargem(d.capitalOperacional);
+  if (maxMargem != null && pos(p.contratos) && p.contratos > maxMargem) {
+    out.push({
+      tipo: "contratos_acima_margem", tom: "red",
+      texto: `Contratos acima da margem: o plano usa ${p.contratos}, mas a margem de ${brl(pos(d.capitalOperacional))} comporta no máximo ${maxMargem} (R$ ${MARGEM_POR_CONTRATO.toLocaleString("pt-BR")} por contrato).`,
+    });
+  }
+  if (p.fazParcial && !parcialDoPlano(p)) {
+    out.push({ tipo: "parcial_invalida", tom: "gold",
+      texto: "Parcial incompleta: informe contratos e pontos da parcial, deixando ao menos 1 contrato para o alvo final. Enquanto isso, as contas consideram a posição inteira no alvo." });
+  }
+  const parc = parcialDoPlano(p);
+  if (parc && pos(p.pontosAlvo) && parc.pontos >= p.pontosAlvo) {
+    out.push({ tipo: "parcial_alem_do_alvo", tom: "gold",
+      texto: `A parcial (${parc.pontos} pts) está no alvo final ou além dele (${p.pontosAlvo} pts) — confira os pontos.` });
+  }
+  // Só com meta diária explícita: derivada da meta mensal, a gordura negativa
+  // aparece nos números, mas não vira alarme em planos que nunca a definiram.
+  if (c.metaDiariaOrigem === "plano" && c.gorduraDiaria != null && c.gorduraDiaria < 0) {
+    out.push({ tipo: "meta_acima_expectativa", tom: "red",
+      texto: `A meta diária (${brl(c.metaDiaria)}) está acima do que a matemática do plano entrega (${brl(c.expectativaDiaria)} por dia com ${Math.round((p.winRateAlvo || 0) * 100)}% de acerto): faltam ${brl(-c.gorduraDiaria)} por dia${c.acertoParaMeta != null ? ` — precisaria de ${Math.round(c.acertoParaMeta * 100)}% de acerto` : ""}.` });
   }
   if (c.maxOperacoesPerdedorasDia != null && c.maxOperacoesPerdedorasDia < 2) {
     out.push({
@@ -249,15 +331,20 @@ export function quadroGerenciamento(plano, dia, ciclo) {
   const linhas = [];
 
   // 1. Pontos alvo — média realizada nas operações vencedoras.
+  // Com parcial, a referência é a média ponderada das duas pernas: uma
+  // operação que fez a parcial e o alvo final realiza exatamente essa média.
   const alvoReal = num(d.mediaPontosGain);
+  const alvoRef = pos(c.alvoMedioPontos);
   linhas.push({
-    chave: "pontos_alvo", label: "Pontos alvo (por operação)",
-    definido: pos(p.pontosAlvo), definidoTxt: pts(pos(p.pontosAlvo)),
+    chave: "pontos_alvo", label: c.parcial ? "Pontos alvo (média com parcial)" : "Pontos alvo (por operação)",
+    definido: alvoRef, definidoTxt: pts(alvoRef),
     hoje: alvoReal, hojeTxt: pts(alvoReal),
-    status: alvoReal == null || !pos(p.pontosAlvo) ? "neutro"
-      : alvoReal >= p.pontosAlvo * ALVO_OK ? "ok"
-      : alvoReal >= p.pontosAlvo * ALVO_ATENCAO ? "atencao" : "fora",
-    nota: "Média de pontos nas operações vencedoras do dia.",
+    status: alvoReal == null || !alvoRef ? "neutro"
+      : alvoReal >= alvoRef * ALVO_OK ? "ok"
+      : alvoReal >= alvoRef * ALVO_ATENCAO ? "atencao" : "fora",
+    nota: c.parcial
+      ? `Média de pontos nas operações vencedoras. Referência: ${c.parcial.contratos} ctr na parcial (${c.parcial.pontos} pts) + ${c.parcial.contratosFinal} no alvo final (${pos(p.pontosAlvo)} pts).`
+      : "Média de pontos nas operações vencedoras do dia.",
   });
 
   // 2. Pontos de stop — média das perdas (em módulo).
@@ -333,8 +420,6 @@ export function quadroGerenciamento(plano, dia, ciclo) {
 // Depois é LIMITADO pelas duas travas do plano (alvo de ganho e limite de
 // prejuízo), porque o plano manda encerrar o dia nos dois extremos. É uma
 // simplificação declarada: aplica o teto sobre a média, não sobre cada dia.
-const clamp = (v, min, max) => Math.min(max == null ? v : max, Math.max(min == null ? v : min, v));
-
 function expectativaEmR(winRate, payoff) {
   if (winRate == null || payoff == null) return null;
   return round2(winRate * payoff - (1 - winRate));
@@ -386,7 +471,15 @@ export function projecao(plano) {
     };
   });
 
-  return { dias, operacoesDia: opsDia, riscoPorOperacao: risco, payoff: c.payoff, cenarios };
+  // Meta diária acumulada (linha da meta no gráfico) e a gordura da base sobre ela.
+  const base = cenarios.find(x => x.chave === "base");
+  const meta = c.metaDiaria ? {
+    porDia: c.metaDiaria, origem: c.metaDiariaOrigem,
+    curva: Array.from({ length: dias + 1 }, (_, d) => round2(c.metaDiaria * d)),
+    gorduraDia: round2(base.resultadoDia - c.metaDiaria),
+    gorduraCiclo: round2((base.resultadoDia - c.metaDiaria) * dias),
+  } : null;
+  return { dias, operacoesDia: opsDia, riscoPorOperacao: risco, payoff: c.payoff, cenarios, meta };
 }
 
 // ─── Projetado x Real: ritmo e decomposição do desvio ────────────────────────
@@ -463,6 +556,7 @@ export function projecaoRecalibrada(plano, real) {
     ...p,
     pontosAlvo: alvo,
     pontosStop: stop,
+    fazParcial: false,   // a média realizada em pontos já embute a parcial
     operacoesDia: Math.max(1, Math.round(num(real.opsDia) || p.operacoesDia || 1)),
     winRateAlvo: Math.min(0.95, Math.max(0.05, real.winRate)),
   };
@@ -630,12 +724,13 @@ function alertasDeComportamento(ciclo, lista) {
 
   // Saiu antes do alvo: gains bem menores que o alvo do plano daquele dia.
   let gains = 0; const curtos = [];
-  let alvoRef = null;
+  let alvoRef = null, comParcial = false;
   for (const e of recentes) {
     const p = planoVigenteEm(planos, e.data);
-    const alvo = pos(p && p.pontosAlvo);
+    const cc = p ? camposCalculados(p) : null;
+    const alvo = cc ? pos(cc.alvoMedioPontos) : null;
     if (!alvo) continue;
-    alvoRef = alvo;
+    alvoRef = alvo; comParcial = !!cc.parcial;
     for (const o of e.operacoes || []) {
       if (!(num(o.resultado) > 0) || num(o.pontos) == null) continue;
       gains++;
@@ -646,7 +741,7 @@ function alertasDeComportamento(ciclo, lista) {
     const media = curtos.reduce((t, v) => t + v, 0) / curtos.length;
     out.push({ tipo: "saiu_antes_do_alvo", tom: "gold", cobre: "pontos_alvo",
       texto: `${curtos.length} de ${gains} gains abaixo de ${Math.round(ALVO_CURTO * 100)}% do alvo (${alvoRef} pts) ${periodoM} — média ${ptsTxt(media)} pts.`,
-      orientacao: `Em ${curtos.length} das suas ${gains} operações vencedoras ${periodo}, você saiu bem antes do alvo (média de ${ptsTxt(media)} pontos; o alvo é ${alvoRef}). Quando o ganho fica pequeno e a perda vai até o stop, a conta do plano não fecha. Deixe a ordem de alvo posicionada e confie nela.` });
+      orientacao: `Em ${curtos.length} das suas ${gains} operações vencedoras ${periodo}, você saiu bem antes do alvo (média de ${ptsTxt(media)} pontos; ${comParcial ? "contando a parcial, a referência é" : "o alvo é"} ${ptsTxt(alvoRef)}). Quando o ganho fica pequeno e a perda vai até o stop, a conta do plano não fecha. Deixe a ordem de alvo posicionada e confie nela.` });
   }
 
   // Mais operações por dia do que o planejado.

@@ -30,7 +30,8 @@ export function dadosParaIA({ ciclo, plano, real, envios, alertas, tags }) {
       ativo: p.ativo, contratos: p.contratos, pontosAlvo: p.pontosAlvo, pontosStop: p.pontosStop,
       ganhoDiarioAlvo: p.ganhoDiarioAlvo, prejuizoDiarioLimite: p.prejuizoDiarioLimite,
       horario: p.horaInicio && p.horaFim ? `${p.horaInicio}–${p.horaFim}` : null,
-      setups: p.setups || [], operacoesDia: p.operacoesDia,
+      setups: p.setups || [], operacoesDia: p.operacoesDia, metaDiaria: p.metaDiaria || null,
+      parcial: p.fazParcial && p.contratosParcial ? { contratos: p.contratosParcial, pontos: p.pontosParcial } : null,
     },
     numeros: {
       resultado: r.resultado, operacoes: r.ops, acerto: r.winRate, payoff: r.payoff,

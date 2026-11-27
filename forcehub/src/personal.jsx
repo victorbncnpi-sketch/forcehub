@@ -264,18 +264,22 @@ function Operacoes({ operacoes, feedback, children }) {
 function CurvaProjecao({ projecao, curvaReal }) {
   const [hover, setHover] = useState(null);
   if (!projecao || !projecao.cenarios) return null;
-  const W = 1000, H = 300, padL = 62, padR = 16, padT = 16, padB = 30;
+  const W = 1000, H = 300, padL = 76, padR = 16, padT = 16, padB = 30;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const dias = projecao.dias;
   const pess = projecao.cenarios.find(c => c.chave === "pessimista").curva;
   const base = projecao.cenarios.find(c => c.chave === "base").curva;
   const otim = projecao.cenarios.find(c => c.chave === "otimista").curva;
   const real = Array.isArray(curvaReal) ? curvaReal : [0];
+  // Meta diária acumulada; a faixa entre ela e a projeção base é a GORDURA
+  // (verde quando a matemática passa da meta, vermelha quando fica abaixo).
+  const meta = projecao.meta && Array.isArray(projecao.meta.curva) ? projecao.meta.curva : null;
+  const gordura = projecao.meta ? projecao.meta.gorduraDia : null;
   // O eixo X vai até o maior dos dois: o aluno pode operar mais dias do que o
   // plano previu, e a linha real não pode vazar para fora do painel.
   const nX = Math.max(dias, real.length - 1);
 
-  const todos = [...pess, ...base, ...otim, ...real, 0];
+  const todos = [...pess, ...base, ...otim, ...real, ...(meta || []), 0];
   let min = Math.min(...todos), max = Math.max(...todos);
   if (max === min) { max = min + 1; }
   const folga = (max - min) * 0.08;
@@ -310,6 +314,8 @@ function CurvaProjecao({ projecao, curvaReal }) {
           <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 18, height: 3, background: T.s1, borderRadius: 2 }} />Realizado</span>
           <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 18, height: 0, borderTop: "2px dashed " + T.s2 }} />Projeção (base)</span>
           <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 18, height: 10, background: T.s2 + "2e", border: "1px solid " + T.s2 + "55", borderRadius: 2 }} />Faixa pessimista–otimista</span>
+          {meta && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 18, height: 0, borderTop: "2px dotted " + T.gold }} />Meta diária</span>}
+          {meta && gordura != null && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 18, height: 10, background: (gordura >= 0 ? T.green : T.red) + "40", borderRadius: 2 }} />Gordura {gordura >= 0 ? "+" : ""}{BRL(gordura)}/dia</span>}
         </span>
       </div>
       <div style={{ padding: 14 }}>
@@ -323,6 +329,14 @@ function CurvaProjecao({ projecao, curvaReal }) {
             </g>
           ))}
           <path d={area} fill={T.s2} opacity="0.16" />
+          {meta && (
+            <>
+              <path d={`${linha(base)} ${meta.slice().reverse().map((v, k) => `L${x(meta.length - 1 - k).toFixed(1)},${y(v).toFixed(1)}`).join(" ")} Z`}
+                fill={gordura >= 0 ? T.green : T.red} opacity="0.22" />
+              <path d={linha(meta)} fill="none" stroke={T.gold} strokeWidth="2" strokeDasharray="2 4" strokeLinecap="round" />
+              <text x={x(meta.length - 1) - 4} y={y(meta[meta.length - 1]) + (gordura >= 0 ? 28 : -14)} textAnchor="end" fontSize="11" fill={T.gold} fontFamily={T.mono}>meta {BRLc(meta[meta.length - 1])}</text>
+            </>
+          )}
           <path d={linha(base)} fill="none" stroke={T.s2} strokeWidth="2" strokeDasharray="6 5" />
           <path d={linha(real)} fill="none" stroke={T.s1} strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round" />
           {real.length > 1 && <circle cx={x(real.length - 1)} cy={y(real[real.length - 1])} r="4" fill={T.s1} />}
@@ -334,6 +348,7 @@ function CurvaProjecao({ projecao, curvaReal }) {
               <line x1={x(hover)} y1={padT} x2={x(hover)} y2={padT + plotH} stroke={T.gold} strokeWidth="1" opacity=".55" />
               {hover < real.length && <circle cx={x(hover)} cy={y(real[hover])} r="4.5" fill={T.s1} stroke={T.bg} strokeWidth="1.5" />}
               {hover < base.length && <circle cx={x(hover)} cy={y(base[hover])} r="4" fill={T.s2} stroke={T.bg} strokeWidth="1.5" />}
+              {meta && hover < meta.length && <circle cx={x(hover)} cy={y(meta[hover])} r="3.5" fill={T.gold} stroke={T.bg} strokeWidth="1.5" />}
             </g>
           )}
         </svg>
@@ -343,8 +358,83 @@ function CurvaProjecao({ projecao, curvaReal }) {
             <span style={{ color: T.s1 }}>realizado {hover < real.length ? BRL(real[hover]) : "—"}</span>
             <span style={{ color: T.s2 }}>projetado {hover < base.length ? BRL(base[hover]) : "fim do ciclo"}</span>
             {hover < pess.length && <span style={{ color: T.dim }}>faixa {BRLc(pess[hover])} a {BRLc(otim[hover])}</span>}
+            {meta && hover < meta.length && <span style={{ color: T.gold }}>meta {BRL(meta[hover])}</span>}
+            {meta && hover < meta.length && hover < base.length && <span style={{ color: base[hover] - meta[hover] >= 0 ? T.green : T.red }}>gordura {base[hover] - meta[hover] >= 0 ? "+" : ""}{BRL(base[hover] - meta[hover])}</span>}
           </div>
         )}
+      </div>
+    </Card>
+  );
+}
+
+// A matemática do plano em linguagem de gente: quanto vale cada operação
+// (com a parcial, se houver), o que o plano entrega por dia e a GORDURA sobre
+// a meta — a sobra que paga os stops do caminho. Aluno e mentor veem igual.
+function MatematicaDoPlano({ calculados, plano, aluno }) {
+  const c = calculados || {}, p = plano || {};
+  if (!c.ganhoPorOperacao || !c.riscoPorOperacao) return null;
+  const g = c.gorduraDiaria;
+  const w = p.winRateAlvo ? Math.round(p.winRateAlvo * 100) : null;
+  const dias = p.diasPrevistosOperando;
+  const voce = aluno ? "você" : "o aluno";
+  // Barra: meta x expectativa no mesmo eixo; o pedaço que passa da meta é a gordura.
+  const topo = Math.max(c.expectativaDiaria || 0, c.metaDiaria || 0, 1);
+  const pct = (v) => Math.max(0, Math.min(100, ((v || 0) / topo) * 100));
+  return (
+    <Card style={{ overflow: "hidden" }}>
+      <div style={{ padding: "13px 18px", borderBottom: "1px solid " + T.line, background: T.panel2, fontSize: 15, fontWeight: 700, color: T.text }}>
+        A matemática {aluno ? "do seu plano" : "do plano"}
+      </div>
+      <div style={{ padding: 18, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 18 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 11, color: T.dim, letterSpacing: 0.4, textTransform: "uppercase" }}>Cada operação</div>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13.5 }}>
+            <span style={{ color: T.mut }}>Quando dá certo</span><span style={{ fontFamily: T.mono, fontWeight: 700, color: T.green }}>{BRL(c.ganhoPorOperacao)}</span>
+          </div>
+          {c.parcial && (
+            <div style={{ fontSize: 12.5, color: T.dim, lineHeight: 1.6, borderLeft: "2px solid " + T.lineGold, paddingLeft: 10 }}>
+              {BRL(c.parcial.ganhoParcial)} na parcial ({c.parcial.contratos} contrato{c.parcial.contratos > 1 ? "s" : ""} × {PTS(c.parcial.pontos)} pts)<br />
+              + {BRL(c.parcial.ganhoAlvoFinal)} no alvo final ({c.parcial.contratosFinal} contrato{c.parcial.contratosFinal > 1 ? "s" : ""} × {PTS(p.pontosAlvo)} pts)<br />
+              Se só a parcial sair e o resto voltar ao zero a zero: {BRL(c.parcial.ganhoParcial)}
+            </div>
+          )}
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13.5 }}>
+            <span style={{ color: T.mut }}>Quando dá stop</span><span style={{ fontFamily: T.mono, fontWeight: 700, color: T.red }}>{BRL(-c.riscoPorOperacao)}</span>
+          </div>
+          <div style={{ fontSize: 12, color: T.dim, lineHeight: 1.55 }}>
+            Cada acerto paga {c.payoff != null ? c.payoff.toFixed(2).replace(".", ",") : "—"} stop(s). Com {w ?? "—"}% de acerto, cada operação vale em média <b style={{ color: sinal(c.expectativaPorOperacao) }}>{BRL(c.expectativaPorOperacao)}</b>.
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 11, color: T.dim, letterSpacing: 0.4, textTransform: "uppercase" }}>Por dia · {p.operacoesDia || "—"} operações</div>
+          {c.metaDiaria && c.expectativaDiaria != null ? (
+            <>
+              <div style={{ position: "relative", height: 26, borderRadius: 8, background: T.inset, border: "1px solid " + T.line, overflow: "hidden" }}
+                role="img" aria-label={`Meta diária ${BRL(c.metaDiaria)}; expectativa ${BRL(c.expectativaDiaria)}`}>
+                <div style={{ position: "absolute", inset: 0, width: pct(Math.min(c.expectativaDiaria, c.metaDiaria)) + "%", background: T.s2 + "66" }} />
+                {g > 0 && <div style={{ position: "absolute", top: 0, bottom: 0, left: pct(c.metaDiaria) + "%", width: (pct(c.expectativaDiaria) - pct(c.metaDiaria)) + "%", background: T.green + "88" }} />}
+                {g < 0 && <div style={{ position: "absolute", top: 0, bottom: 0, left: pct(c.expectativaDiaria) + "%", width: (pct(c.metaDiaria) - pct(c.expectativaDiaria)) + "%", background: `repeating-linear-gradient(45deg, ${T.red}55 0 6px, transparent 6px 11px)` }} />}
+                <div style={{ position: "absolute", top: -2, bottom: -2, left: `calc(${pct(c.metaDiaria)}% - 1px)`, width: 2, background: T.gold }} />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5, flexWrap: "wrap" }}>
+                <span style={{ color: T.gold }}>Meta {BRL(c.metaDiaria)}{c.metaDiariaOrigem === "meta_mensal" ? " (meta mensal ÷ dias)" : ""}</span>
+                <span style={{ color: T.s2 }}>Matemática {BRL(c.expectativaDiaria)}</span>
+              </div>
+              {g >= 0 ? (
+                <div style={{ fontSize: 13.5, color: T.text, lineHeight: 1.6 }}>
+                  <b style={{ color: T.green }}>Gordura de {BRL(g)} por dia</b>{dias ? ` (${BRL(c.gorduraCiclo)} no ciclo)` : ""}. É a sobra que financia os stops do caminho
+                  {c.stopsFinanciados ? <>: paga cerca de <b>{c.stopsFinanciados} stop{c.stopsFinanciados > 1 ? "s" : ""}</b> sem tirar {voce} da meta.</> : "."}
+                </div>
+              ) : (
+                <div style={{ fontSize: 13.5, color: T.text, lineHeight: 1.6 }}>
+                  <b style={{ color: T.red }}>Sem gordura: faltam {BRL(-g)} por dia</b> para a matemática alcançar a meta.
+                  {c.acertoParaMeta != null ? ` Seria preciso acertar ${Math.round(c.acertoParaMeta * 100)}% das operações.` : ""}
+                </div>
+              )}
+            </>
+          ) : <div style={{ fontSize: 13, color: T.dim }}>Defina a meta diária (ou a mensal) e o acerto alvo no plano para ver a gordura.</div>}
+        </div>
       </div>
     </Card>
   );
@@ -858,6 +948,7 @@ function ProjecaoTab({ jornada }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <MetasProcesso real={real} projecao={projecao} />
+      <MatematicaDoPlano calculados={jornada.calculados} plano={jornada.plano} aluno />
       <CurvaProjecao projecao={projecao} curvaReal={real.curva} />
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
         <Button variant="ghost" size="sm" onClick={() => setTabela(v => !v)}>{tabela ? "Ocultar tabela" : "Ver como tabela"}</Button>
@@ -1253,19 +1344,55 @@ function RelatorioFinal({ jornada, nomeAluno }) {
 // Espelho de camposCalculados/avisosDoPlano de api/_pt-regras.js, só para o
 // formulário reagir enquanto o mentor digita na reunião. O servidor recalcula e
 // revalida tudo ao salvar — aqui é feedback imediato, não autoridade.
-// Se mudar a regra lá, mude aqui (são as mesmas quatro contas e quatro avisos).
+// Se mudar a regra lá, mude aqui. tests/t10 roda esta função contra a do
+// servidor com vários planos: se as duas divergirem, o teste falha.
+// (Função autocontida de propósito — o teste a extrai do arquivo.)
 function calcLocal(p) {
   const n = (v) => { const x = Number(v); return isFinite(x) && x > 0 ? x : null; };
-  const alvo = n(p.pontosAlvo), stop = n(p.pontosStop), ctr = n(p.contratos), vp = n(p.valorPonto);
-  const risco = (stop && ctr && vp) ? stop * ctr * vp : null;
+  const r2 = (v) => v == null ? null : Math.round(v * 100) / 100;
+  const lim = (v, a, b) => Math.min(b == null ? v : b, Math.max(a == null ? v : a, v));
+  const alvo = n(p.pontosAlvo) || 0, stop = n(p.pontosStop) || 0, ctr = n(p.contratos) || 0, vp = n(p.valorPonto) || 0;
   const dias = n(p.diasPrevistosOperando), meta = n(p.metaMensal), limite = n(p.prejuizoDiarioLimite);
+  const P = n(p.contratosParcial), ptsP = n(p.pontosParcial);
+  const temParcial = !!p.fazParcial && ctr > 0 && P && ptsP && P < ctr;
+  const risco = r2(stop * ctr * vp);
+  const gP = temParcial ? r2(P * ptsP * vp) : 0;
+  const gF = r2((temParcial ? ctr - P : ctr) * alvo * vp);
+  const ganho = r2(gP + gF);
+  const necessario = (meta && dias) ? r2(meta / dias) : null;
+  let w = Number(p.winRateAlvo); w = w > 1 ? w / 100 : w; w = w > 0 && w < 1 ? w : null;
+  const ops = n(p.operacoesDia), alvoDia = n(p.ganhoDiarioAlvo);
+  const expOp = (w != null && risco > 0 && ganho > 0) ? r2(w * ganho - (1 - w) * risco) : null;
+  const expDia = (expOp != null && ops) ? r2(lim(ops * expOp, limite ? -limite : null, alvoDia || null)) : null;
+  const metaDia = n(p.metaDiaria) || necessario;
+  const gordura = (expDia != null && metaDia) ? r2(expDia - metaDia) : null;
   return {
-    payoff: (alvo && stop) ? alvo / stop : null,
+    payoff: risco > 0 && ganho > 0 ? r2(ganho / risco) : null,
     riscoPorOperacao: risco,
-    ganhoPorOperacao: (alvo && ctr && vp) ? alvo * ctr * vp : null,
-    maxOperacoesPerdedorasDia: (risco && limite) ? Math.floor(limite / risco) : null,
-    ganhoDiarioNecessario: (meta && dias) ? meta / dias : null,
+    ganhoPorOperacao: ganho,
+    maxOperacoesPerdedorasDia: (risco > 0 && limite) ? Math.floor(limite / risco) : null,
+    ganhoDiarioNecessario: necessario,
+    parcial: temParcial ? { contratos: P, pontos: ptsP, contratosFinal: ctr - P, ganhoParcial: gP, ganhoAlvoFinal: gF,
+      alvoMedioPontos: r2((P * ptsP + (ctr - P) * alvo) / ctr) } : null,
+    alvoMedioPontos: temParcial ? r2((P * ptsP + (ctr - P) * alvo) / ctr) : (alvo || null),
+    expectativaPorOperacao: expOp, expectativaDiaria: expDia,
+    metaDiaria: metaDia || null, metaDiariaOrigem: n(p.metaDiaria) ? "plano" : (necessario ? "meta_mensal" : null),
+    gorduraDiaria: gordura,
+    gorduraCiclo: gordura != null && dias ? r2(gordura * dias) : null,
+    stopsFinanciados: gordura > 0 && dias && risco > 0 ? Math.floor((gordura * dias) / risco) : null,
+    acertoParaMeta: (metaDia && ops && risco > 0 && ganho > 0) ? r2((metaDia / ops + risco) / (ganho + risco)) : null,
   };
+}
+const MARGEM_POR_CONTRATO = 1500; // = api/_pt-regras.js
+const contratosPelaMargem = (m) => { const x = Number(m); return isFinite(x) && x > 0 ? Math.floor(x / MARGEM_POR_CONTRATO) : null; };
+// Parcial marcada mas incompleta: erro para o formulário não salvar.
+function erroParcial(p) {
+  if (!p.fazParcial) return "";
+  const ctr = Number(p.contratos), P = Number(p.contratosParcial), pts = Number(p.pontosParcial);
+  if (!(ctr >= 2)) return "Para fazer parcial, use pelo menos 2 contratos por entrada.";
+  if (!(P >= 1) || P >= ctr || Math.round(P) !== P) return `Contratos na parcial: de 1 a ${ctr - 1} (ao menos 1 precisa ir para o alvo final).`;
+  if (!(pts > 0)) return "Informe os pontos da parcial.";
+  return "";
 }
 function avisosLocal(p, diag) {
   const c = calcLocal(p);
@@ -1278,8 +1405,15 @@ function avisosLocal(p, diag) {
   const cap = Number(diag && diag.capitalOperacional);
   if (cap > 0 && c.riscoPorOperacao) {
     const pct = (c.riscoPorOperacao / cap) * 100;
-    if (pct > 2) out.push({ tom: "red", texto: `Risco elevado para o capital: ${BRL(c.riscoPorOperacao)} por operação, ${pct.toFixed(1)}% do capital operacional (referência: até 2%).` });
+    if (pct > 2) out.push({ tom: "red", texto: `Risco elevado para a margem: ${BRL(c.riscoPorOperacao)} por operação, ${pct.toFixed(1)}% da margem para operar (referência: até 2%).` });
   }
+  const maxM = contratosPelaMargem(diag && diag.capitalOperacional);
+  if (maxM != null && Number(p.contratos) > maxM)
+    out.push({ tom: "red", texto: `Contratos acima da margem: o plano usa ${p.contratos}, mas a margem de ${BRL(cap)} comporta no máximo ${maxM} (R$ 1.500 por contrato).` });
+  if (c.parcial && Number(p.pontosAlvo) > 0 && c.parcial.pontos >= Number(p.pontosAlvo))
+    out.push({ tom: "gold", texto: `A parcial (${c.parcial.pontos} pts) está no alvo final ou além dele (${p.pontosAlvo} pts) — confira os pontos.` });
+  if (c.metaDiariaOrigem === "plano" && c.gorduraDiaria != null && c.gorduraDiaria < 0)
+    out.push({ tom: "red", texto: `A meta diária (${BRL(c.metaDiaria)}) está acima do que a matemática do plano entrega (${BRL(c.expectativaDiaria)} por dia): faltam ${BRL(-c.gorduraDiaria)} por dia${c.acertoParaMeta != null ? ` — precisaria de ${Math.round(c.acertoParaMeta * 100)}% de acerto` : ""}.` });
   if (c.maxOperacoesPerdedorasDia != null && c.maxOperacoesPerdedorasDia < 2)
     out.push({ tom: "gold", texto: `Stop diário muito apertado: cabe ${c.maxOperacoesPerdedorasDia} operação perdedora. O aluno encerra o dia no primeiro erro.` });
   return out;
@@ -1287,9 +1421,60 @@ function avisosLocal(p, diag) {
 
 const PLANO_VAZIO = {
   ativo: "WIN", valorPonto: 0.2, pontosAlvo: "", pontosStop: "", contratos: "",
-  ganhoDiarioAlvo: "", prejuizoDiarioLimite: "", metaMensal: "", diasPrevistosOperando: 20,
+  ganhoDiarioAlvo: "", prejuizoDiarioLimite: "", metaMensal: "", metaDiaria: "", diasPrevistosOperando: 20,
   horaInicio: "09:15", horaFim: "17:00", setups: [], operacoesDia: 4, winRateAlvo: 50, motivo: "",
+  fazParcial: false, contratosParcial: "", pontosParcial: "",
 };
+
+// Os calculados do plano em três blocos — por operação, por dia e capacidade.
+// Usado ao vivo no formulário (mentor) com o espelho calcLocal.
+function CamposCalculados({ c, margem, contratos }) {
+  const maxM = contratosPelaMargem(margem);
+  const g = c.gorduraDiaria;
+  const grupo = (titulo, itens) => (
+    <div>
+      <div style={{ fontSize: 10.5, color: T.gold, letterSpacing: 0.4, textTransform: "uppercase", marginBottom: 8, fontWeight: 700 }}>{titulo}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))", gap: 12 }}>
+        {itens.filter(Boolean).map(([l, v, cor, sub]) => (
+          <div key={l}>
+            <div style={{ fontSize: 10.5, color: T.dim, marginBottom: 4 }}>{l}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, fontFamily: T.mono, color: cor || T.text }}>{v}</div>
+            {sub && <div style={{ fontSize: 11, color: T.dim, marginTop: 2, lineHeight: 1.4 }}>{sub}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <Card style={{ padding: "14px 16px", background: T.inset, display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ fontSize: 11, color: T.dim, letterSpacing: 0.4, textTransform: "uppercase" }}>Campos calculados</div>
+      {grupo("Por operação", [
+        ["Payoff", c.payoff == null ? "—" : c.payoff.toFixed(2).replace(".", ","), c.payoff >= 1 ? T.green : T.red],
+        ["Risco por operação", BRL(c.riscoPorOperacao), T.text, "posição inteira no stop"],
+        c.parcial
+          ? ["Ganho na parcial", BRL(c.parcial.ganhoParcial), T.text, `${c.parcial.contratos} ctr × ${c.parcial.pontos} pts`]
+          : null,
+        c.parcial
+          ? ["Ganho no alvo final", BRL(c.parcial.ganhoAlvoFinal), T.text, `${c.parcial.contratosFinal} ctr no alvo`]
+          : null,
+        ["Ganho por operação", BRL(c.ganhoPorOperacao), T.green, c.parcial ? `média ${PTS(c.parcial.alvoMedioPontos)} pts por contrato` : "tudo no alvo"],
+        ["Expectativa por operação", BRL(c.expectativaPorOperacao), sinal(c.expectativaPorOperacao), "com o acerto alvo"],
+      ])}
+      {grupo("Por dia", [
+        ["Expectativa diária", BRL(c.expectativaDiaria), sinal(c.expectativaDiaria), "o que a matemática entrega"],
+        ["Meta diária", BRL(c.metaDiaria), T.text, c.metaDiariaOrigem === "meta_mensal" ? "pela meta mensal ÷ dias" : null],
+        ["Gordura por dia", g == null ? "—" : (g >= 0 ? "+" : "") + BRL(g), g == null ? T.dim : g >= 0 ? T.green : T.red,
+          g == null ? null : g >= 0 ? (c.stopsFinanciados ? `financia ${c.stopsFinanciados} stop(s) no ciclo` : "sobra sobre a meta") : "a meta passa da expectativa"],
+        ["Acerto para a meta", c.acertoParaMeta == null ? "—" : Math.round(c.acertoParaMeta * 100) + "%", c.acertoParaMeta > 0.95 ? T.red : T.text, "mínimo para empatar com a meta"],
+      ])}
+      {grupo("Capacidade", [
+        ["Máx. de contratos (margem)", maxM == null ? "—" : String(maxM), maxM != null && Number(contratos) > maxM ? T.red : T.text, maxM == null ? "informe a margem no diagnóstico" : `margem ÷ R$ 1.500`],
+        ["Stops que cabem no dia", c.maxOperacoesPerdedorasDia == null ? "—" : String(c.maxOperacoesPerdedorasDia), c.maxOperacoesPerdedorasDia >= 2 ? T.text : T.gold],
+        ["Ganho diário necessário", BRL(c.ganhoDiarioNecessario), T.text, "meta mensal ÷ dias"],
+      ])}
+    </Card>
+  );
+}
 
 // Formulário do plano de risco — o mesmo nas duas portas de entrada: Sessão
 // Zero (v1) e "Ajustar gerenciamento" (v2+). Os campos calculados aparecem ao
@@ -1321,7 +1506,8 @@ function FormPlano({ plano, setPlano, diagnostico, novaVersao }) {
         <Field label="Pontos de stop"><Input type="number" mono {...campo("pontosStop")} /></Field>
         <Field label="Contratos por entrada"><Input type="number" mono {...campo("contratos")} /></Field>
         <Field label="Operações por dia" hint="Frequência prevista"><Input type="number" mono {...campo("operacoesDia")} /></Field>
-        <Field label="Ganho diário alvo (R$)"><Input type="number" step="0.01" mono {...campo("ganhoDiarioAlvo")} /></Field>
+        <Field label="Meta diária (R$)" hint="Quanto quer ganhar por dia, em média"><Input type="number" step="0.01" mono {...campo("metaDiaria")} placeholder={c.ganhoDiarioNecessario ? String(Math.round(c.ganhoDiarioNecessario)) : ""} /></Field>
+        <Field label="Ganho diário alvo (R$)" hint="Bateu, encerra o dia"><Input type="number" step="0.01" mono {...campo("ganhoDiarioAlvo")} /></Field>
         <Field label="Prejuízo diário limite (R$)"><Input type="number" step="0.01" mono {...campo("prejuizoDiarioLimite")} /></Field>
         <Field label="Meta mensal (R$)"><Input type="number" step="0.01" mono {...campo("metaMensal")} /></Field>
         <Field label="Dias previstos operando"><Input type="number" mono {...campo("diasPrevistosOperando")} /></Field>
@@ -1332,6 +1518,26 @@ function FormPlano({ plano, setPlano, diagnostico, novaVersao }) {
           </div>
         </Field>
       </div>
+
+      <Card style={{ padding: "14px 16px", background: plano.fazParcial ? T.goldSoft : T.inset, borderColor: plano.fazParcial ? T.lineGold : T.line, display: "flex", flexDirection: "column", gap: 12 }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 14, color: T.text, fontWeight: 600, cursor: "pointer" }}>
+          <input type="checkbox" checked={!!plano.fazParcial} onChange={e => setPlano(p => ({ ...p, fazParcial: e.target.checked }))} style={{ width: 16, height: 16 }} />
+          Faz parcial
+          <span style={{ fontSize: 12, color: T.dim, fontWeight: 400 }}>— parte dos contratos sai antes, o resto vai ao alvo final</span>
+        </label>
+        {plano.fazParcial && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
+            <Field label="Contratos na parcial"><Input type="number" min="1" mono {...campo("contratosParcial")} /></Field>
+            <Field label="Pontos da parcial"><Input type="number" mono {...campo("pontosParcial")} /></Field>
+            <Field label="Contratos no alvo final" hint="Calculado">
+              <div className="fh-input" style={{ fontFamily: T.mono, color: T.gold, display: "flex", alignItems: "center" }}>
+                {Number(plano.contratos) > 0 && Number(plano.contratosParcial) > 0 ? Math.max(0, Number(plano.contratos) - Number(plano.contratosParcial)) : "—"}
+              </div>
+            </Field>
+          </div>
+        )}
+        {plano.fazParcial && erroParcial(plano) && <div style={{ fontSize: 12.5, color: T.red }}>{erroParcial(plano)}</div>}
+      </Card>
 
       <Field label="Setups autorizados" hint="Operação com setup fora desta lista vira violação. Deixe vazio para não checar.">
         <div style={{ display: "flex", gap: 8 }}>
@@ -1351,23 +1557,7 @@ function FormPlano({ plano, setPlano, diagnostico, novaVersao }) {
         </div>
       )}
 
-      <Card style={{ padding: "14px 16px", background: T.inset }}>
-        <div style={{ fontSize: 11, color: T.dim, letterSpacing: 0.4, textTransform: "uppercase", marginBottom: 10 }}>Campos calculados</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))", gap: 12 }}>
-          {[
-            ["Payoff", c.payoff == null ? "—" : c.payoff.toFixed(2), c.payoff >= 1 ? T.green : T.red],
-            ["Risco por operação", BRL(c.riscoPorOperacao), T.text],
-            ["Ganho por operação", BRL(c.ganhoPorOperacao), T.text],
-            ["Stops que cabem no dia", c.maxOperacoesPerdedorasDia == null ? "—" : String(c.maxOperacoesPerdedorasDia), c.maxOperacoesPerdedorasDia >= 2 ? T.text : T.gold],
-            ["Ganho diário necessário", BRL(c.ganhoDiarioNecessario), T.text],
-          ].map(([l, v, cor]) => (
-            <div key={l}>
-              <div style={{ fontSize: 10.5, color: T.dim, marginBottom: 4 }}>{l}</div>
-              <div style={{ fontSize: 15, fontWeight: 700, fontFamily: T.mono, color: cor }}>{v}</div>
-            </div>
-          ))}
-        </div>
-      </Card>
+      <CamposCalculados c={c} margem={diagnostico && diagnostico.capitalOperacional} contratos={plano.contratos} />
 
       {avisos.map((a, i) => <Banner key={i} tone={a.tom}>{a.texto}</Banner>)}
     </div>
@@ -1398,6 +1588,7 @@ function SessaoZero({ alvo, disponiveis, onPronto, onCancelar }) {
     if (salvando) return;
     if (!user) { setErro("Escolha o aluno."); return; }
     if (!plano.pontosAlvo || !plano.pontosStop || !plano.contratos) { setErro("Pontos de alvo, de stop e contratos por entrada são obrigatórios."); return; }
+    if (erroParcial(plano)) { setErro(erroParcial(plano)); return; }
     setSalvando(true); setErro("");
     try {
       await api.post("/api/personal?user=" + encodeURIComponent(user), {
@@ -1436,7 +1627,7 @@ function SessaoZero({ alvo, disponiveis, onPronto, onCancelar }) {
           <div style={{ fontSize: 12.5, color: T.dim, marginTop: 5 }}>Visível só para a equipe. O aluno nunca vê esta seção.</div>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 }}>
-          <Field label="Capital operacional (R$)" hint="O que ele pode colocar em risco"><Input type="number" step="0.01" mono {...dcampo("capitalOperacional")} /></Field>
+          <Field label="Margem total para operar (R$)" hint={contratosPelaMargem(diag.capitalOperacional) != null ? `÷ R$ 1.500 = até ${contratosPelaMargem(diag.capitalOperacional)} contrato(s)` : "Saldo na corretora para o day trade"}><Input type="number" step="0.01" mono {...dcampo("capitalOperacional")} /></Field>
           <Field label="Prejuízo passado (R$)" hint="Quanto o aluno diz já ter perdido no mercado"><Input type="number" step="0.01" min="0" mono {...dcampo("prejuizoPassado")} placeholder="Ex.: 15000" /></Field>
           <Field label="Tempo de experiência"><Input {...dcampo("experiencia")} placeholder="Ex.: 2 anos" /></Field>
         </div>
@@ -1713,6 +1904,7 @@ function AjustarPlano({ aluno, jornada, onFechar, onSalvo }) {
   const salvar = async () => {
     if (salvando) return;
     if (!String(plano.motivo || "").trim()) { setErro("Descreva o motivo da mudança."); return; }
+    if (erroParcial(plano)) { setErro(erroParcial(plano)); return; }
     setSalvando(true); setErro("");
     try {
       await api.post("/api/personal?user=" + encodeURIComponent(aluno.user), {
@@ -1925,6 +2117,7 @@ function FichaAluno({ aluno, jornada, onVoltar, onRecarregar, onEditarZero, onAj
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <QuadroGerenciamento linhas={jornada.quadro} data={jornada.quadroData} />
           <MetasProcesso real={jornada.real} projecao={jornada.projecao} />
+          <MatematicaDoPlano calculados={jornada.calculados} plano={jornada.plano} />
           {jornada.projecao && <CurvaProjecao projecao={jornada.projecao} curvaReal={jornada.real.curva} />}
           <Decomposicao comparacao={jornada.comparacao} />
           <Card style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1960,9 +2153,9 @@ function FichaAluno({ aluno, jornada, onVoltar, onRecarregar, onEditarZero, onAj
         <Card style={{ padding: 18, display: "flex", flexDirection: "column", gap: 16 }}>
           <Disclaimer title="Informação restrita" icon="🔒">A capacidade financeira do aluno é visível só para a equipe — o servidor remove esta seção de qualquer resposta lida por ele.</Disclaimer>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 14 }}>
-            {[["Capital operacional", BRL(d.capitalOperacional)], ["Prejuízo passado", d.prejuizoPassado ? BRL(d.prejuizoPassado) : "—"],
+            {[["Margem para operar", BRL(d.capitalOperacional)], ["Máx. de contratos (margem ÷ R$ 1.500)", contratosPelaMargem(d.capitalOperacional) ?? "—"], ["Prejuízo passado", d.prejuizoPassado ? BRL(d.prejuizoPassado) : "—"],
               ["Outra fonte de renda", d.outraRenda ? "Sim" : "Não"], ["Experiência", d.experiencia || "—"],
-              ["Risco/operação x capital", d.capitalOperacional && c.riscoPorOperacao ? ((c.riscoPorOperacao / d.capitalOperacional) * 100).toFixed(2) + "%" : "—"]].map(([l, v]) => (
+              ["Risco/operação x margem", d.capitalOperacional && c.riscoPorOperacao ? ((c.riscoPorOperacao / d.capitalOperacional) * 100).toFixed(2) + "%" : "—"]].map(([l, v]) => (
               <div key={l}>
                 <div style={{ fontSize: 10.5, color: T.dim, marginBottom: 4, letterSpacing: 0.4, textTransform: "uppercase" }}>{l}</div>
                 <div style={{ fontSize: 15, fontWeight: 700, fontFamily: T.mono, color: T.text }}>{v}</div>
@@ -1991,6 +2184,8 @@ function FichaAluno({ aluno, jornada, onVoltar, onRecarregar, onEditarZero, onAj
                 <span>alvo {PTS(p.pontosAlvo)} pts</span><span>stop {PTS(p.pontosStop)} pts</span><span>{p.contratos} contrato(s)</span>
                 <span>ganho {BRLc(p.ganhoDiarioAlvo)}</span><span>limite {BRLc(p.prejuizoDiarioLimite)}</span><span>meta {BRLc(p.metaMensal)}</span>
                 <span>{p.horaInicio || "—"}–{p.horaFim || "—"}</span><span>{p.operacoesDia} op/dia</span><span>acerto {PCT(p.winRateAlvo, 0)}</span>
+                {p.metaDiaria ? <span>meta/dia {BRLc(p.metaDiaria)}</span> : null}
+                {p.fazParcial && p.contratosParcial ? <span>parcial {p.contratosParcial} ctr em {PTS(p.pontosParcial)} pts</span> : null}
               </div>
               {!!(p.setups || []).length && <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 10 }}>{p.setups.map(s => <Badge key={s} tone="mut">{s}</Badge>)}</div>}
             </Card>
