@@ -318,7 +318,7 @@ t("junta feeds: sem repetição, mais recente primeiro, filtro antes do corte", 
 
 secao("fechamento — ligado na rota, na cron e na tela");
 t("roteador de mercado + rewrite /api/fechamento", () => {
-  contem(readFileSync("api/market.js", "utf8"), "fechamento };");
+  ehVerdade(/const ROUTES = \{[^}]*\bfechamento\b[^}]*\}/.test(readFileSync("api/market.js", "utf8")), "fechamento no ROUTES");
   const v = JSON.parse(readFileSync("vercel.json", "utf8"));
   ehVerdade(v.rewrites.some(r => r.source === "/api/fechamento" && r.destination === "/api/market?kind=fechamento"));
 });

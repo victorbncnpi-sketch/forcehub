@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import { api, resizeImage, parseProfitCsv, ehMes, rotuloMes, mesesDe } from "./shared";
 import PersonalScreen from "./personal";
 import ProdutosScreen, { OfertaPublica } from "./produtos";
+import EstudoFluxo from "./estudo-fluxo";
 import { T, GlobalStyle, Logo, Button, Badge, Card, Field, Input, EmptyState, Stat, Banner, Disclaimer, Tabs, Modal, Section, Dots, Spinner, Loading, Icon, confirmDialog, ConfirmHost, MesSelect } from "./ui";
 
 // ─── Permissões (espelham api/_auth.js) ──────────────────────────────────────
@@ -4502,6 +4503,12 @@ function EstudosScreen() {
         desc="Quanto cada um percorreu por dia (máxima − mínima) e o quanto andam juntos."
         icon="📊" defaultOpen>
         <EstudoAmplitude />
+      </Section>
+      <Section
+        title="Força compradora x vendedora: Ibovespa"
+        desc="Em cada pregão, quanto o preço andou em barras de 5 min de alta e de baixa — e em que horário cada lado costuma dominar."
+        icon="🕯️">
+        <EstudoFluxo />
       </Section>
     </div>
   );

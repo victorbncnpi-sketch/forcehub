@@ -256,7 +256,7 @@ export function Section({ title, desc, icon, defaultOpen = false, right, childre
       <div style={{ display: "flex", alignItems: "center", gap: 12, background: T.panel2, borderBottom: open ? "1px solid " + T.line : "none" }}>
         <button
           className="fh-btn" onClick={() => setOpen(o => !o)} aria-expanded={open}
-          style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", borderRadius: 0, padding: "15px 18px", display: "flex", alignItems: "center", gap: 12, textAlign: "left", justifyContent: "flex-start" }}>
+          style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", borderRadius: 0, padding: "15px 18px", display: "flex", alignItems: "center", gap: 12, textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }}>
           <span style={{ color: open ? T.gold : T.dim, transform: open ? "none" : "rotate(-90deg)", transition: "transform .18s, color .18s", display: "flex" }}>
             <Icon name="chevron" size={17} />
           </span>

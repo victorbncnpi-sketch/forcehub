@@ -13,6 +13,7 @@
 import { runGatilho } from "./_gatilho";
 import { runOptionMarks, runOwnAutoClose } from "./_options";
 import { coletarAmplitude } from "./_estudos";
+import { coletarFluxo } from "./_fluxo";
 import { getUsers } from "./_auth";
 import { obterFechamento } from "./_fechamento";
 
@@ -30,6 +31,11 @@ export async function cronSweep(redis) {
   // contrato — ver o cabeçalho de _estudos.js.
   try { out.estudos = await coletarAmplitude(redis, { force: true }); }
   catch (e) { out.errors.push("estudos:" + (e && e.message || e)); }
+  // Força compradora x vendedora do IBOV (barras de 5 min): a fonte só guarda
+  // ~7 dias de intradiário, então o resumo de cada pregão é gravado aqui. A
+  // cron das 13h30 deixa o dia como parcial; a das 19h30 grava o dia fechado.
+  try { out.fluxo = await coletarFluxo(redis, { force: true }); }
+  catch (e) { out.errors.push("fluxo:" + (e && e.message || e)); }
 
   // 1) Recomendações compartilhadas (carteira do analista).
   try {
