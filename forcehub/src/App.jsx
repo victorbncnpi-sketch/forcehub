@@ -3,7 +3,7 @@ import { api, resizeImage, parseProfitCsv, ehMes, rotuloMes, mesesDe } from "./s
 import PersonalScreen from "./personal";
 import ProdutosScreen, { OfertaPublica } from "./produtos";
 import EstudoFluxo from "./estudo-fluxo";
-import { T, GlobalStyle, Logo, Button, Badge, Card, Field, Input, EmptyState, Stat, Banner, Disclaimer, Tabs, Modal, Section, Dots, Spinner, Loading, Icon, confirmDialog, ConfirmHost, MesSelect } from "./ui";
+import { T, GlobalStyle, Logo, Button, Badge, Card, Field, Input, EmptyState, Stat, Banner, Disclaimer, Tabs, Modal, Section, Dots, Spinner, Loading, Icon, confirmDialog, ConfirmHost, MesSelect, pageInfo, Pager } from "./ui";
 
 // ─── Permissões (espelham api/_auth.js) ──────────────────────────────────────
 // Papéis: superadmin (irrestrito e imutável) · moderator (tudo, exceto alterar o super admin) · client.
@@ -3139,25 +3139,6 @@ const dmy = (t) => new Date(t).toLocaleDateString("pt-BR");
 const signTone = (v) => v > 0 ? T.green : v < 0 ? T.red : T.mut;
 const TONE_COLOR = { gold: T.gold, green: T.green, red: T.red, blue: T.blue, mut: T.mut, purple: T.purple, text: T.text };
 const tone = (t) => TONE_COLOR[t] || T.text;
-
-// ─── Paginação (evita scroll gigante em listas longas) ────────────────────────
-function pageInfo(items, page, per = 10) {
-  const pages = Math.max(1, Math.ceil(items.length / per));
-  const cur = Math.min(Math.max(1, page), pages);
-  return { slice: items.slice((cur - 1) * per, cur * per), pages, cur, total: items.length, per, from: (cur - 1) * per };
-}
-function Pager({ info, setPage, label = "itens" }) {
-  if (info.pages <= 1) return null;
-  return (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 16px", borderTop: "1px solid " + T.line, flexWrap: "wrap", gap: 8 }}>
-      <span style={{ fontSize: 12, color: T.dim }}>Página {info.cur} de {info.pages} · {info.total} {label}</span>
-      <div style={{ display: "flex", gap: 6 }}>
-        <Button variant="ghost" size="sm" disabled={info.cur <= 1} onClick={() => setPage(info.cur - 1)}>← Anterior</Button>
-        <Button variant="ghost" size="sm" disabled={info.cur >= info.pages} onClick={() => setPage(info.cur + 1)}>Próxima →</Button>
-      </div>
-    </div>
-  );
-}
 
 // ─── Carteira -> Diário de Trades (linhas editáveis, com dedup) ──────────────
 // Quando o usuário ativa "incluir carteira", cada posição ENCERRADA da carteira

@@ -16,7 +16,7 @@
 //      em que horários a compra ou a venda costuma mandar.
 import { useState, useEffect, useMemo, useRef } from "react";
 import { api, ehMes, mesesDe } from "./shared";
-import { T, Button, Banner, EmptyState, Stat, Loading, MesSelect } from "./ui";
+import { T, Button, Banner, EmptyState, Stat, Loading, MesSelect, pageInfo, Pager } from "./ui";
 
 // Os filtros contam PREGÕES guardados (dias de bolsa aberta), não dias corridos.
 const JANELAS = [{ k: 30, r: "30 pregões" }, { k: 60, r: "60 pregões" }, { k: 120, r: "6 meses" }, { k: 0, r: "Tudo" }];
@@ -25,6 +25,7 @@ const JANELAS = [{ k: 30, r: "30 pregões" }, { k: 60, r: "60 pregões" }, { k: 
 const VERSAO_ABERTURA = 2;
 const regraAntiga = (d) => (d.v || 1) < VERSAO_ABERTURA;
 const MAPA_MAX_LINHAS = 20;
+const POR_PAGINA = 20;                       // linhas por página na tabela
 
 const fmtPts = (v) => v == null ? "—" : Math.round(v).toLocaleString("pt-BR");
 const fmtSaldo = (v) => { if (v == null) return "—"; const r = Math.round(v); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toLocaleString("pt-BR"); };
@@ -420,6 +421,9 @@ export default function EstudoFluxo() {
   const [carregando, setCarregando] = useState(true);
   const [janela, setJanela] = useState(30);
   const [tabela, setTabela] = useState(false);
+  const [pagina, setPagina] = useState(1);
+  // Trocar o filtro volta para a 1ª página (os mais recentes).
+  const mudarJanela = (j) => { setJanela(j); setPagina(1); };
   const [aviso, setAviso] = useState(null);   // { tom, texto }
 
   const carregar = async (refresh) => {
@@ -508,12 +512,14 @@ export default function EstudoFluxo() {
   const ultimo = parcialFull || serie[serie.length - 1];
   const pu = ultimo ? forcaCompra(ultimo.aa, ultimo.ab) : null;
   const sq = sequencia;
+  // Tabela paginada: 20 pregões por página, do mais recente para o mais antigo.
+  const pagTabela = pageInfo(pontos.slice().reverse(), pagina, POR_PAGINA);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <Toggle opcoes={JANELAS} valor={janela} set={setJanela} />
-        <MesSelect meses={meses} value={janela} onChange={setJanela} />
+        <Toggle opcoes={JANELAS} valor={janela} set={mudarJanela} />
+        <MesSelect meses={meses} value={janela} onChange={mudarJanela} />
         <div style={{ flex: 1 }} />
         <Button variant="ghost" size="sm" onClick={() => setTabela(t => !t)}>{tabela ? "Ver gráfico" : "Ver tabela"}</Button>
         <Button variant="ghost" size="sm" onClick={() => carregar(true)} disabled={carregando}>{carregando ? "Atualizando..." : "Atualizar"}</Button>
@@ -551,7 +557,7 @@ export default function EstudoFluxo() {
               ))}</tr>
             </thead>
             <tbody>
-              {pontos.slice().reverse().map(d => {
+              {pagTabela.slice.map(d => {
                 const p = forcaCompra(d.aa, d.ab), td = { padding: "7px 10px", textAlign: "right", fontFamily: T.mono, borderBottom: "1px solid " + T.line, whiteSpace: "nowrap" };
                 return (
                   <tr key={d.date}>
@@ -570,6 +576,7 @@ export default function EstudoFluxo() {
               })}
             </tbody>
           </table>
+          <Pager info={pagTabela} setPage={setPagina} label={parcial ? "pregões (contando hoje)" : "pregões"} />
           <div style={{ fontSize: 11.5, color: T.dim, marginTop: 6 }}>
             {parcial ? "* hoje, ainda não fechado (não entra nas contas abaixo). " : ""}† dia com dados incompletos (faltaram candles no começo ou no fim).
             {pontos.some(regraAntiga) ? " ‡ dia calculado pela regra antiga, com o 1º candle dentro da conta (fica fora das estatísticas)." : ""}
