@@ -223,7 +223,8 @@ function Shell({ session, active, onNavigate, onLogout, onUpdateSession, childre
     <div className="fh-shell">
       <aside className="fh-side">
         <div style={{ padding: "18px 16px", borderBottom: "1px solid " + T.line }}><Logo size={17} /></div>
-        <nav style={{ padding: 12, display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+        {/* O menu rola sozinho em janelas baixas; perfil e "Sair" ficam fixos embaixo. */}
+        <nav style={{ padding: 12, display: "flex", flexDirection: "column", gap: 4, flex: 1, minHeight: 0, overflowY: "auto" }}>
           {nav.map(n => (
             <div key={n.key} className={"fh-navitem" + (active === n.key ? " active" : "")} onClick={() => onNavigate(n.key)}
               role="button" tabIndex={0} aria-current={active === n.key} title={n.label}
