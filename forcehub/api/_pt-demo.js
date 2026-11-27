@@ -87,10 +87,10 @@ export function montarDemo(plano, hojeISO) {
       { geral: "Ótimo começo de ciclo: entrada no gatilho e alvo respeitado. A perda da segunda operação ficou bem abaixo do stop — isso é gestão.", lido: true,
         por: { [a.id]: { tags: ["Esperou a confirmação", "Deixou o alvo trabalhar"], comentario: "Entrada no livro. Exatamente o que combinamos.", recomendacao: "" } } }); }
   { const G = pos(p.ganhoDiarioAlvo);
-    const falta = G ? Math.ceil(G / (c * vp)) - Math.round(A) + 1 : 0;   // pontos para fechar o alvo do dia
+    const falta = G ? Math.ceil(G / (c * vp)) - Math.round(A) + 1 : 0;   // pontos para fechar a meta do dia
     const a = op(t(30), A), b = op(t(70), Math.min(Math.max(0.9 * A, falta), 2 * A), { st: setup2 });
-    dia("Bati o alvo do dia cedo e desliguei.", 5, [a, b],
-      { geral: "Dia de manual: bateu o ganho diário e encerrou. É isso que protege o resultado.", lido: true,
+    dia("Bati a meta do dia cedo e desliguei.", 5, [a, b],
+      { geral: "Dia de manual: bateu a meta do dia e encerrou. É isso que protege o resultado.", lido: true,
         por: { [b.id]: { tags: ["Encerrou no alvo do dia"], comentario: "Saber parar é metade do jogo.", recomendacao: "" } } }); }
   { // três perdas pequenas (somam 1,7 stop: abaixo do limite diário de 2 stops)
     const a = op(t(20), -0.6 * S), b = op(t(35), -0.6 * S), d = op(t(50), -0.5 * S);

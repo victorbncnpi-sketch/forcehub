@@ -73,9 +73,10 @@ t("curva tem dias+1 pontos e começa em zero", () => {
   const c = projecao(P).cenarios[1].curva;
   eq(c.length, P.diasPrevistosOperando + 1); eq(c[0], 0);
 });
-t("resultado diário é limitado pelo alvo de ganho do plano", () => {
-  const p = projecao({ ...P, operacoesDia: 50 });  // 50 op/dia estouraria o alvo
-  eq(p.cenarios[1].resultadoDia, P.ganhoDiarioAlvo);
+t("a meta diária NÃO corta a projeção: o que passa dela é gordura", () => {
+  const p = projecao({ ...P, operacoesDia: 50 });  // 50 × 0,25R × R$ 40 = R$ 500/dia
+  eq(p.cenarios[1].resultadoDia, 500);
+  eq(p.meta.porDia, P.ganhoDiarioAlvo); eq(p.meta.gorduraDia, 380);
 });
 t("resultado diário é limitado pelo limite de prejuízo", () => {
   const p = projecao({ ...P, operacoesDia: 50, winRateAlvo: 0.1 });

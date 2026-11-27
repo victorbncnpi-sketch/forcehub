@@ -1009,7 +1009,7 @@ function ProjecaoTab({ jornada }) {
 // Uma frase sobre hoje e o próximo passo, para quem não quer ler o Quadro.
 // Não recalcula nada: lê as violações e o Quadro que o servidor gravou no
 // envio. "Saiu do plano" é só VIOLAÇÃO de regra; faixa de alvo/stop é
-// "perto do limite" — não bater o alvo do dia nunca é erro (ver o Quadro).
+// "perto do limite" — não bater a meta do dia nunca é erro (ver o Quadro).
 const LINHAS_DO_DIA = ["pontos_alvo", "pontos_stop", "prejuizo_diario"];
 // Sem pregão (fim de semana) ou antes da abertura, "não enviou hoje" não faz
 // sentido: o resumo fala do último dia enviado. `agora` = { hoje, dow, min } em BRT.
@@ -1047,7 +1047,7 @@ function resumoDoDia(jornada, agora) {
   else r.proximo = "Agora é com o mentor: o feedback aparece na aba Feedback.";
   if (regras.length) return { ...r, tom: "red", titulo: quando + " você saiu do plano", texto: "Regra quebrada: " + regras.join(", ").toLowerCase() + ". Releia o seu plano antes do próximo pregão." };
   if (perto.length) return { ...r, tom: "gold", titulo: (env.data === hoje ? "Você" : quando + " você") + " seguiu as regras, mas chegou perto do limite", texto: "Fique de olho em: " + perto.join(", ") + "." };
-  return { ...r, tom: "green", titulo: d.atingiuAlvo ? (env.data === hoje ? "Dentro" : quando + " você ficou dentro") + " do plano e alvo do dia batido 🎯" : quando + " você ficou dentro do plano ✓", texto: "Seguiu as regras combinadas. É exatamente isso que o ciclo mede." };
+  return { ...r, tom: "green", titulo: d.atingiuAlvo ? (env.data === hoje ? "Dentro" : quando + " você ficou dentro") + " do plano e meta do dia batida 🎯" : quando + " você ficou dentro do plano ✓", texto: "Seguiu as regras combinadas. É exatamente isso que o ciclo mede." };
 }
 
 const COR_TOM = { green: T.green, gold: T.gold, red: T.red, neutro: T.mut };
@@ -1301,7 +1301,7 @@ function RelatorioFinal({ jornada, nomeAluno }) {
                 </div>
                 <div style={{ fontSize: 13, color: T.mut, marginTop: 8, lineHeight: 1.6 }}>{p.motivo}</div>
                 <div style={{ fontSize: 12, color: T.dim, marginTop: 8, fontFamily: T.mono }}>
-                  alvo {PTS(p.pontosAlvo)} · stop {PTS(p.pontosStop)} · {p.contratos} contrato(s) · ganho {BRLc(p.ganhoDiarioAlvo)} · limite {BRLc(p.prejuizoDiarioLimite)}
+                  alvo {PTS(p.pontosAlvo)} · stop {PTS(p.pontosStop)} · {p.contratos} contrato(s) · meta/dia {BRLc(p.ganhoDiarioAlvo)} · limite {BRLc(p.prejuizoDiarioLimite)}
                 </div>
               </div>
             ))}
@@ -1350,7 +1350,7 @@ function RelatorioFinal({ jornada, nomeAluno }) {
 function calcLocal(p) {
   const n = (v) => { const x = Number(v); return isFinite(x) && x > 0 ? x : null; };
   const r2 = (v) => v == null ? null : Math.round(v * 100) / 100;
-  const lim = (v, a, b) => Math.min(b == null ? v : b, Math.max(a == null ? v : a, v));
+  const lim = (v, a, b) => Math.min(b == null ? Infinity : b, Math.max(a == null ? -Infinity : a, v));
   const alvo = n(p.pontosAlvo) || 0, stop = n(p.pontosStop) || 0, ctr = n(p.contratos) || 0, vp = n(p.valorPonto) || 0;
   const dias = n(p.diasPrevistosOperando), meta = n(p.metaMensal), limite = n(p.prejuizoDiarioLimite);
   const P = n(p.contratosParcial), ptsP = n(p.pontosParcial);
@@ -1361,10 +1361,11 @@ function calcLocal(p) {
   const ganho = r2(gP + gF);
   const necessario = (meta && dias) ? r2(meta / dias) : null;
   let w = Number(p.winRateAlvo); w = w > 1 ? w / 100 : w; w = w > 0 && w < 1 ? w : null;
-  const ops = n(p.operacoesDia), alvoDia = n(p.ganhoDiarioAlvo);
+  const ops = n(p.operacoesDia);
   const expOp = (w != null && risco > 0 && ganho > 0) ? r2(w * ganho - (1 - w) * risco) : null;
-  const expDia = (expOp != null && ops) ? r2(lim(ops * expOp, limite ? -limite : null, alvoDia || null)) : null;
-  const metaDia = n(p.metaDiaria) || necessario;
+  const expDia = (expOp != null && ops) ? r2(lim(ops * expOp, limite ? -limite : null, null)) : null;
+  const metaExp = n(p.ganhoDiarioAlvo) || n(p.metaDiaria);
+  const metaDia = metaExp || necessario;
   const gordura = (expDia != null && metaDia) ? r2(expDia - metaDia) : null;
   return {
     payoff: risco > 0 && ganho > 0 ? r2(ganho / risco) : null,
@@ -1376,7 +1377,7 @@ function calcLocal(p) {
       alvoMedioPontos: r2((P * ptsP + (ctr - P) * alvo) / ctr) } : null,
     alvoMedioPontos: temParcial ? r2((P * ptsP + (ctr - P) * alvo) / ctr) : (alvo || null),
     expectativaPorOperacao: expOp, expectativaDiaria: expDia,
-    metaDiaria: metaDia || null, metaDiariaOrigem: n(p.metaDiaria) ? "plano" : (necessario ? "meta_mensal" : null),
+    metaDiaria: metaDia || null, metaDiariaOrigem: metaExp ? "plano" : (necessario ? "meta_mensal" : null),
     gorduraDiaria: gordura,
     gorduraCiclo: gordura != null && dias ? r2(gordura * dias) : null,
     stopsFinanciados: gordura > 0 && dias && risco > 0 ? Math.floor((gordura * dias) / risco) : null,
@@ -1399,7 +1400,7 @@ function avisosLocal(p, diag) {
   const out = [];
   const alvoDia = Number(p.ganhoDiarioAlvo);
   if (c.ganhoDiarioNecessario != null && alvoDia > 0 && c.ganhoDiarioNecessario > alvoDia)
-    out.push({ tom: "red", texto: `Meta agressiva para o risco definido: a meta mensal exige ${BRL(c.ganhoDiarioNecessario)} por dia, mas o ganho diário alvo é ${BRL(alvoDia)}.` });
+    out.push({ tom: "red", texto: `Meta mensal acima da diária: a meta mensal exige ${BRL(c.ganhoDiarioNecessario)} por dia, mas a meta diária é ${BRL(alvoDia)}.` });
   if (c.payoff != null && c.payoff < 1)
     out.push({ tom: "red", texto: `Relação risco/retorno desfavorável: payoff ${c.payoff.toFixed(2)}. Exige acerto acima de ${(100 / (1 + c.payoff)).toFixed(0)}% só para empatar.` });
   const cap = Number(diag && diag.capitalOperacional);
@@ -1421,7 +1422,7 @@ function avisosLocal(p, diag) {
 
 const PLANO_VAZIO = {
   ativo: "WIN", valorPonto: 0.2, pontosAlvo: "", pontosStop: "", contratos: "",
-  ganhoDiarioAlvo: "", prejuizoDiarioLimite: "", metaMensal: "", metaDiaria: "", diasPrevistosOperando: 20,
+  ganhoDiarioAlvo: "", prejuizoDiarioLimite: "", metaMensal: "", diasPrevistosOperando: 20,
   horaInicio: "09:15", horaFim: "17:00", setups: [], operacoesDia: 4, winRateAlvo: 50, motivo: "",
   fazParcial: false, contratosParcial: "", pontosParcial: "",
 };
@@ -1506,8 +1507,7 @@ function FormPlano({ plano, setPlano, diagnostico, novaVersao }) {
         <Field label="Pontos de stop"><Input type="number" mono {...campo("pontosStop")} /></Field>
         <Field label="Contratos por entrada"><Input type="number" mono {...campo("contratos")} /></Field>
         <Field label="Operações por dia" hint="Frequência prevista"><Input type="number" mono {...campo("operacoesDia")} /></Field>
-        <Field label="Meta diária (R$)" hint="Quanto quer ganhar por dia, em média"><Input type="number" step="0.01" mono {...campo("metaDiaria")} placeholder={c.ganhoDiarioNecessario ? String(Math.round(c.ganhoDiarioNecessario)) : ""} /></Field>
-        <Field label="Ganho diário alvo (R$)" hint="Bateu, encerra o dia"><Input type="number" step="0.01" mono {...campo("ganhoDiarioAlvo")} /></Field>
+        <Field label="Meta diária (R$)" hint="Bateu, encerra o dia · régua da gordura"><Input type="number" step="0.01" mono {...campo("ganhoDiarioAlvo")} placeholder={c.ganhoDiarioNecessario ? String(Math.round(c.ganhoDiarioNecessario)) : ""} /></Field>
         <Field label="Prejuízo diário limite (R$)"><Input type="number" step="0.01" mono {...campo("prejuizoDiarioLimite")} /></Field>
         <Field label="Meta mensal (R$)"><Input type="number" step="0.01" mono {...campo("metaMensal")} /></Field>
         <Field label="Dias previstos operando"><Input type="number" mono {...campo("diasPrevistosOperando")} /></Field>
@@ -2182,9 +2182,8 @@ function FichaAluno({ aluno, jornada, onVoltar, onRecarregar, onEditarZero, onAj
               <div style={{ fontSize: 13, color: T.mut, marginTop: 9, lineHeight: 1.6 }}>{p.motivo}</div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 12, fontSize: 12, fontFamily: T.mono, color: T.dim }}>
                 <span>alvo {PTS(p.pontosAlvo)} pts</span><span>stop {PTS(p.pontosStop)} pts</span><span>{p.contratos} contrato(s)</span>
-                <span>ganho {BRLc(p.ganhoDiarioAlvo)}</span><span>limite {BRLc(p.prejuizoDiarioLimite)}</span><span>meta {BRLc(p.metaMensal)}</span>
+                <span>meta/dia {BRLc(p.ganhoDiarioAlvo)}</span><span>limite {BRLc(p.prejuizoDiarioLimite)}</span><span>meta {BRLc(p.metaMensal)}</span>
                 <span>{p.horaInicio || "—"}–{p.horaFim || "—"}</span><span>{p.operacoesDia} op/dia</span><span>acerto {PCT(p.winRateAlvo, 0)}</span>
-                {p.metaDiaria ? <span>meta/dia {BRLc(p.metaDiaria)}</span> : null}
                 {p.fazParcial && p.contratosParcial ? <span>parcial {p.contratosParcial} ctr em {PTS(p.pontosParcial)} pts</span> : null}
               </div>
               {!!(p.setups || []).length && <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 10 }}>{p.setups.map(s => <Badge key={s} tone="mut">{s}</Badge>)}</div>}

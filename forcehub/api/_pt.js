@@ -62,7 +62,10 @@ export function sanitizePlano(p, versao, anterior) {
     pontosAlvo: pick("pontosAlvo", nPos),
     pontosStop: pick("pontosStop", nPos),
     contratos: pick("contratos", nPos),
-    ganhoDiarioAlvo: pick("ganhoDiarioAlvo", nPos),
+    // Meta diária (R$): um campo só com o antigo "ganho diário alvo" — bateu,
+    // encerra o dia, e é a régua da gordura. `metaDiaria` (de quando eram dois
+    // campos) é aceito como reserva e deixa de ser gravado.
+    ganhoDiarioAlvo: pick("ganhoDiarioAlvo", nPos) ?? nPos(o.metaDiaria) ?? nPos(a.metaDiaria),
     prejuizoDiarioLimite: pick("prejuizoDiarioLimite", nPos),
     metaMensal: pick("metaMensal", nPos),
     diasPrevistosOperando: pick("diasPrevistosOperando", nPos, 20),
@@ -74,10 +77,6 @@ export function sanitizePlano(p, versao, anterior) {
     // elas não existe "frequência" nem "acerto alvo" para comparar com o real —
     // e a decomposição do desvio pede exatamente essas duas referências.
     operacoesDia: pick("operacoesDia", nPos, 4),
-    // Meta diária (R$): quanto o aluno quer ganhar por dia operado, em média.
-    // Não é trava — a trava é o ganho diário alvo. A diferença entre o que a
-    // matemática do plano entrega e esta meta é a "gordura".
-    metaDiaria: pick("metaDiaria", nPos),
     // Parcial: P contratos saem em pontosParcial; o resto vai ao alvo final.
     fazParcial: "fazParcial" in o ? !!o.fazParcial : !!a.fazParcial,
     contratosParcial: pick("contratosParcial", (v) => { const n = nPos(v); return n ? Math.round(n) : null; }),

@@ -52,7 +52,11 @@ t("stop diário apertado", () => {
   const a = avisosDoPlano({ ...P, prejuizoDiarioLimite: 50 }, {}).map(x => x.tipo); // cabe 1
   ehVerdade(a.includes("stop_diario_apertado"));
 });
-t("plano saudável não gera aviso", () => eq(avisosDoPlano(P, { capitalOperacional: 20000 }).length, 0));
+t("plano saudável não gera aviso", () => eq(avisosDoPlano({ ...P, winRateAlvo: 0.7 }, { capitalOperacional: 20000 }).length, 0)); // 4 × R$ 30 = meta de R$ 120
+t("meta diária acima do que a matemática entrega vira aviso", () => {
+  const x = avisosDoPlano(P, { capitalOperacional: 20000 }).find(a => a.tipo === "meta_acima_expectativa"); // 4 × R$ 10 = R$ 40 < R$ 120
+  ehVerdade(x); contem(x.texto, "faltam R$ 80,00 por dia");
+});
 t("textos saem em pt-BR (vírgula decimal, sem ponto)", () => {
   const txt = avisosDoPlano({ ...P, metaMensal: 4000 }, {})[0].texto;
   contem(txt, "R$ 200,00"); ehFalso(/\d\.\d\d\b/.test(txt), "não pode ter ponto decimal: " + txt);

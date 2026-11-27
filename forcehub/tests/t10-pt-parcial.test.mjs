@@ -10,7 +10,7 @@ await (async () => {
 const BASE = { versao: 1, vigenciaInicio: "2026-11-02", ativo: "WIN", valorPonto: 0.2, pontosAlvo: 200, pontosStop: 100,
   contratos: 5, prejuizoDiarioLimite: 300, metaMensal: 6000, diasPrevistosOperando: 20, operacoesDia: 12, winRateAlvo: 0.5,
   horaInicio: "09:00", horaFim: "17:00", setups: [] };
-const PARC = { ...BASE, fazParcial: true, contratosParcial: 2, pontosParcial: 100, metaDiaria: 300 };
+const PARC = { ...BASE, fazParcial: true, contratosParcial: 2, pontosParcial: 100, ganhoDiarioAlvo: 300 }; // meta diária = alvo do dia
 
 secao("parcial — as duas pernas da operação");
 t("2 contratos na parcial (100 pts) + 3 no alvo final (200 pts)", () => {
@@ -43,20 +43,27 @@ t("meta R$ 300, matemática R$ 360: gordura de R$ 60 por dia", () => {
   eq(c.acertoParaMeta, 0.48);          // (300/12 + 100) ÷ (160 + 100) = 125 ÷ 260
 });
 t("sem meta diária, usa a meta mensal ÷ dias", () => {
-  const c = camposCalculados({ ...PARC, metaDiaria: null });
+  const c = camposCalculados({ ...PARC, ganhoDiarioAlvo: null });
   eq(c.metaDiaria, 300); eq(c.metaDiariaOrigem, "meta_mensal");
 });
-t("a trava do ganho diário limita a expectativa (e a gordura)", () => {
+t("meta e alvo do dia são um campo só, e ele NÃO corta a expectativa", () => {
   const c = camposCalculados({ ...PARC, ganhoDiarioAlvo: 320 });
-  eq(c.expectativaDiaria, 320); eq(c.gorduraDiaria, 20);
+  eq(c.expectativaDiaria, 360); eq(c.metaDiaria, 320); eq(c.gorduraDiaria, 40);
+});
+t("o limite de prejuízo continua como piso da expectativa", () => {
+  eq(camposCalculados({ ...PARC, winRateAlvo: 0.1 }).expectativaDiaria, -300);
+});
+t("plano salvo antes da unificação (metaDiaria separada) ainda funciona", () => {
+  const c = camposCalculados({ ...PARC, ganhoDiarioAlvo: null, metaDiaria: 280 });
+  eq(c.metaDiaria, 280); eq(c.metaDiariaOrigem, "plano");
 });
 t("gordura negativa: meta acima da matemática vira aviso vermelho com o acerto necessário", () => {
-  const a = avisosDoPlano({ ...PARC, metaDiaria: 450 }, {});
+  const a = avisosDoPlano({ ...PARC, ganhoDiarioAlvo: 450 }, {});
   const x = a.find(z => z.tipo === "meta_acima_expectativa");
   ehVerdade(x); contem(x.texto, "faltam R$ 90,00 por dia"); contem(x.texto, "% de acerto");
 });
 t("meta vinda só da meta mensal não dispara o alarme", () => {
-  ehFalso(avisosDoPlano({ ...PARC, metaDiaria: null, metaMensal: 9000 }, {}).some(z => z.tipo === "meta_acima_expectativa"));
+  ehFalso(avisosDoPlano({ ...PARC, ganhoDiarioAlvo: null, metaMensal: 9000 }, {}).some(z => z.tipo === "meta_acima_expectativa"));
 });
 
 secao("projeção — linha da meta e gordura no gráfico");
@@ -104,12 +111,17 @@ t("saída cedo usa a referência com parcial", () => {
 });
 
 secao("plano gravado");
-t("sanitizePlano guarda meta diária e parcial; versão nova herda", () => {
-  const v1 = sanitizePlano({ ...PARC, contratosParcial: "2", pontosParcial: "100", metaDiaria: "300" }, 1);
-  eq(v1.fazParcial, true); eq(v1.contratosParcial, 2); eq(v1.pontosParcial, 100); eq(v1.metaDiaria, 300);
+t("sanitizePlano guarda meta diária (no campo único) e parcial; versão nova herda", () => {
+  const v1 = sanitizePlano({ ...PARC, contratosParcial: "2", pontosParcial: "100", ganhoDiarioAlvo: "300" }, 1);
+  eq(v1.fazParcial, true); eq(v1.contratosParcial, 2); eq(v1.pontosParcial, 100); eq(v1.ganhoDiarioAlvo, 300);
+  ehFalso("metaDiaria" in v1, "o campo separado deixou de existir");
   const v2 = sanitizePlano({ motivo: "ajuste", pontosStop: 80 }, 2, v1);
-  eq(v2.fazParcial, true); eq(v2.contratosParcial, 2); eq(v2.metaDiaria, 300);
+  eq(v2.fazParcial, true); eq(v2.contratosParcial, 2); eq(v2.ganhoDiarioAlvo, 300);
   eq(sanitizePlano({ fazParcial: false }, 3, v2).fazParcial, false);
+});
+t("metaDiaria de um formulário/plano antigo vira a meta do campo único", () => {
+  eq(sanitizePlano({ metaDiaria: "250" }, 1).ganhoDiarioAlvo, 250);
+  eq(sanitizePlano({ motivo: "x" }, 2, { versao: 1, metaDiaria: 260 }).ganhoDiarioAlvo, 260);
 });
 
 secao("API — o aluno recebe a matemática e a meta no gráfico");
@@ -117,7 +129,7 @@ await ta("Sessão Zero com parcial e meta diária → jornada do aluno", async (
   const redis = fakeRedis();
   const ALUNO = { user: "ana", name: "Ana", role: "client", perms: ["personal"] }, MENTOR = { user: "victor", name: "Victor", role: "superadmin", perms: [] };
   const users = { ana: { ...ALUNO }, victor: { ...MENTOR } };
-  const plano = { ...PARC, winRateAlvo: 50, contratosParcial: "2", pontosParcial: "100", metaDiaria: "300" };
+  const plano = { ...PARC, winRateAlvo: 50, contratosParcial: "2", pontosParcial: "100", ganhoDiarioAlvo: "300" };
   const r = await chamar(handler, { method: "POST", session: MENTOR, users, redis, query: { user: "ana" },
     body: { action: "ciclo", nome: "Ana", inicio: "2026-11-02", diagnostico: { capitalOperacional: 6000 }, plano } });
   eq(r.status, 200);
@@ -136,7 +148,7 @@ const fim = src.indexOf("\n}\n", ini) + 2;
 const calcLocal = new Function(src.slice(ini, fim) + "\nreturn calcLocal;")();
 const CHAVES = ["payoff", "riscoPorOperacao", "ganhoPorOperacao", "maxOperacoesPerdedorasDia", "ganhoDiarioNecessario", "alvoMedioPontos",
   "expectativaPorOperacao", "expectativaDiaria", "metaDiaria", "metaDiariaOrigem", "gorduraDiaria", "gorduraCiclo", "stopsFinanciados", "acertoParaMeta", "parcial"];
-const PLANOS = [PARC, BASE, { ...PARC, metaDiaria: 450 }, { ...PARC, ganhoDiarioAlvo: 320 }, { ...PARC, contratosParcial: 5 },
+const PLANOS = [PARC, BASE, { ...PARC, ganhoDiarioAlvo: 450 }, { ...PARC, ganhoDiarioAlvo: null, metaDiaria: 280 }, { ...PARC, winRateAlvo: 0.1 }, { ...PARC, contratosParcial: 5 },
   { ...BASE, valorPonto: 10, ativo: "WDO", pontosAlvo: 8, pontosStop: 5, contratos: 3, fazParcial: true, contratosParcial: 1, pontosParcial: 4, operacoesDia: 3, winRateAlvo: 0.55 },
   { ...BASE, winRateAlvo: null }, {}];
 PLANOS.forEach((pl, i) => t("plano " + (i + 1), () => {

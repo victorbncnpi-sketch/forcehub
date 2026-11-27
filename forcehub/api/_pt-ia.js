@@ -28,9 +28,9 @@ export function dadosParaIA({ ciclo, plano, real, envios, alertas, tags }) {
     },
     plano: {
       ativo: p.ativo, contratos: p.contratos, pontosAlvo: p.pontosAlvo, pontosStop: p.pontosStop,
-      ganhoDiarioAlvo: p.ganhoDiarioAlvo, prejuizoDiarioLimite: p.prejuizoDiarioLimite,
+      metaDiaria: p.ganhoDiarioAlvo, prejuizoDiarioLimite: p.prejuizoDiarioLimite,
       horario: p.horaInicio && p.horaFim ? `${p.horaInicio}–${p.horaFim}` : null,
-      setups: p.setups || [], operacoesDia: p.operacoesDia, metaDiaria: p.metaDiaria || null,
+      setups: p.setups || [], operacoesDia: p.operacoesDia,
       parcial: p.fazParcial && p.contratosParcial ? { contratos: p.contratosParcial, pontos: p.pontosParcial } : null,
     },
     numeros: {
@@ -57,7 +57,7 @@ Regras:
 - Comece pelo nome do aluno e reconheça algo positivo REAL dos dados (mesmo que pequeno).
 - Traga no máximo 2 pontos de atenção, concretos e com os números do próprio aluno (dias, pontos, contratos, horários). Explique o porquê de forma simples.
 - Termine com 1 ou 2 próximos passos práticos para os próximos pregões e uma frase de incentivo.
-- Disciplina e processo vêm antes de resultado financeiro. Não julgue o aluno por não bater o alvo do dia.
+- Disciplina e processo vêm antes de resultado financeiro. Não julgue o aluno por não bater a meta do dia.
 - Sem jargão sem explicação (nada de "tilt", "drawdown", "payoff", "revenge trade").
 - Nunca cite valores de capital nem o valor do prejuízo passado; se usar esse contexto, fale de forma geral e respeitosa.
 - Não prometa ganhos, não dê recomendação de compra ou venda, não invente dados que não estão abaixo.
@@ -112,7 +112,7 @@ export function dadosDoDiaParaIA({ ciclo, plano, envio, anteriores, porOperacao 
     data: e.data,
     plano: {
       ativo: p.ativo, contratos: p.contratos, pontosAlvo: p.pontosAlvo, pontosStop: p.pontosStop,
-      ganhoDiarioAlvo: p.ganhoDiarioAlvo, prejuizoDiarioLimite: p.prejuizoDiarioLimite,
+      metaDiaria: p.ganhoDiarioAlvo, prejuizoDiarioLimite: p.prejuizoDiarioLimite,
       horario: p.horaInicio && p.horaFim ? `${p.horaInicio}–${p.horaFim}` : null, setups: p.setups || [],
     },
     relatoDoAluno: corta(e.resumo, 600) || null,
@@ -142,7 +142,7 @@ Estrutura (texto corrido, 2 ou 3 parágrafos curtos):
 2) O que precisa mudar — no máximo 2 pontos, com os números do próprio dia (horários, pontos, contratos). Use as tags e comentários do mentor como guia principal: se ele marcou algo, o texto precisa refletir isso.
 3) O foco de amanhã — 1 ação prática e simples, e uma frase de incentivo.
 Regras:
-- Processo antes de resultado: não bater o alvo do dia não é erro; quebrar regra do plano é o que importa.
+- Processo antes de resultado: não bater a meta do dia não é erro; quebrar regra do plano é o que importa.
 - Leve em conta o relato e o humor do aluno; se o dia foi difícil emocionalmente, acolha antes de corrigir.
 - Sem jargão sem explicação (nada de "tilt", "drawdown", "payoff", "revenge trade", "overtrading").
 - Não prometa ganhos, não recomende compra ou venda, não invente dados que não estão abaixo.

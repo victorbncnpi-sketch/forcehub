@@ -36,7 +36,10 @@ const META_ATENCAO = 0.80; // >= 80% do ritmo necessário: amarelo (abaixo: verm
 const num = (v) => (typeof v === "number" && isFinite(v)) ? v : null;
 const pos = (v) => { const n = num(v); return n != null && n > 0 ? n : null; };
 const round2 = (v) => v == null ? null : Math.round(v * 100) / 100;
-const clamp = (v, min, max) => Math.min(max == null ? v : max, Math.max(min == null ? v : min, v));
+// Sem limite de um lado (null), aquele lado fica livre. (Antes, com max nulo, o
+// Math.min usava o v cru e descartava o piso — um dia projetado de −R$ 1.500
+// passava pelo limite de prejuízo.)
+const clamp = (v, min, max) => Math.min(max == null ? Infinity : max, Math.max(min == null ? -Infinity : min, v));
 
 // Formatação pt-BR para os textos que vão gravados no envio (violações, avisos
 // e alertas). Eles são lidos como estão na tela, então já saem daqui prontos.
@@ -55,7 +58,7 @@ const dmy = (iso) => { const p = String(iso || "").split("-"); return p.length =
 //
 // META DIÁRIA x EXPECTATIVA: a expectativa diária é o que a matemática do plano
 // entrega em média (operações/dia × [acerto × ganho − erro × risco]), com as
-// travas do dia (ganho alvo e limite de prejuízo). O que passa da meta é a
+// o limite de prejuízo como piso (a meta NÃO é teto). O que passa da meta é a
 // GORDURA — a sobra que "financia" os stops do ciclo.
 export const MARGEM_POR_CONTRATO = 1500;   // R$ de margem por contrato (regra do mentor)
 
@@ -86,10 +89,15 @@ export function camposCalculados(plano) {
   const opsDia = pos(p.operacoesDia);
   const expectativaPorOperacao = (w != null && riscoPorOperacao > 0 && ganhoPorOperacao > 0)
     ? round2(w * ganhoPorOperacao - (1 - w) * riscoPorOperacao) : null;
-  const alvoDia = pos(p.ganhoDiarioAlvo);
+  // A meta diária É o ganho diário alvo (um campo só): bateu, encerra o dia, e
+  // é a régua da gordura. Por isso ela NÃO corta a expectativa — se cortasse,
+  // a matemática nunca passaria da meta e a gordura seria sempre zero. O
+  // limite de prejuízo segue como piso. `metaDiaria` antigo (planos salvos
+  // antes da unificação) só vale como reserva.
   const expectativaDiaria = (expectativaPorOperacao != null && opsDia)
-    ? round2(clamp(opsDia * expectativaPorOperacao, prejuizoDiarioLimite ? -prejuizoDiarioLimite : null, alvoDia || null)) : null;
-  const metaDiaria = pos(p.metaDiaria) || ganhoDiarioNecessario;
+    ? round2(clamp(opsDia * expectativaPorOperacao, prejuizoDiarioLimite ? -prejuizoDiarioLimite : null, null)) : null;
+  const metaExplicita = pos(p.ganhoDiarioAlvo) || pos(p.metaDiaria);
+  const metaDiaria = metaExplicita || ganhoDiarioNecessario;
   const gorduraDiaria = (expectativaDiaria != null && metaDiaria) ? round2(expectativaDiaria - metaDiaria) : null;
   // Acerto mínimo para a meta: ops × (w·G − (1−w)·R) = meta  ⇒  w = (meta/ops + R) / (G + R).
   const acertoParaMeta = (metaDiaria && opsDia && riscoPorOperacao > 0 && ganhoPorOperacao > 0)
@@ -111,7 +119,7 @@ export function camposCalculados(plano) {
     } : null,
     alvoMedioPontos: parcial && contratos ? round2((parcial.contratos * parcial.pontos + parcial.contratosFinal * pontosAlvo) / contratos) : (pontosAlvo || null),
     expectativaPorOperacao, expectativaDiaria,
-    metaDiaria: metaDiaria || null, metaDiariaOrigem: pos(p.metaDiaria) ? "plano" : (ganhoDiarioNecessario ? "meta_mensal" : null),
+    metaDiaria: metaDiaria || null, metaDiariaOrigem: metaExplicita ? "plano" : (ganhoDiarioNecessario ? "meta_mensal" : null),
     gorduraDiaria,
     gorduraCiclo: gorduraDiaria != null && dias ? round2(gorduraDiaria * dias) : null,
     // Quantos stops inteiros a gordura do ciclo paga (só quando há gordura).
@@ -136,7 +144,7 @@ export function avisosDoPlano(plano, diagnostico) {
   if (c.ganhoDiarioNecessario != null && pos(p.ganhoDiarioAlvo) && c.ganhoDiarioNecessario > p.ganhoDiarioAlvo) {
     out.push({
       tipo: "meta_agressiva", tom: "red",
-      texto: `Meta agressiva para o risco definido: a meta mensal exige ${brl(c.ganhoDiarioNecessario)} por dia, mas o ganho diário alvo é ${brl(Number(p.ganhoDiarioAlvo))}.`,
+      texto: `Meta mensal acima da diária: a meta mensal exige ${brl(c.ganhoDiarioNecessario)} por dia, mas a meta diária é ${brl(Number(p.ganhoDiarioAlvo))}.`,
     });
   }
   if (c.payoff != null && c.payoff < 1) {
@@ -262,10 +270,10 @@ export function analisarEnvio(envio, plano) {
       addV("setup_nao_autorizado", setups.join(", "), o.setup, `Setup "${o.setup}" às ${o.hora || "—"} não está entre os autorizados.`, id);
       daOp.push("setup_nao_autorizado");
     }
-    // Overtrading: o plano encerra o dia ao atingir o ganho alvo OU o limite de
+    // Overtrading: o plano encerra o dia ao bater a meta diária OU o limite de
     // prejuízo. Operar depois disso é operar um dia que já tinha acabado.
     if (encerrouPor) {
-      const motivo = encerrouPor === "alvo" ? "após atingir o ganho diário alvo" : "após atingir o limite de prejuízo do dia";
+      const motivo = encerrouPor === "alvo" ? "após bater a meta diária" : "após atingir o limite de prejuízo do dia";
       addV("overtrading", encerrouPor === "alvo" ? alvoDia : -limiteDia, round2(acumulado), `Operação às ${o.hora || "—"} ${motivo} (o dia já estava encerrado pelo plano).`, id);
       daOp.push("overtrading");
     }
@@ -316,7 +324,7 @@ export function analisarEnvio(envio, plano) {
 //   • alvo  -> realizar MENOS que o planejado é o desvio (sair cedo demais);
 //   • stop  -> perder MAIS que o planejado é o desvio;
 //   • contratos -> passar do teto é violação binária, não gradiente;
-//   • ganho diário é ALVO (nunca fica vermelho por não atingir);
+//   • meta diária é ALVO (nunca fica vermelho por não atingir);
 //   • prejuízo diário é LIMITE (fica vermelho ao atingir);
 //   • meta mensal olha o RITMO, não o valor absoluto.
 export function quadroGerenciamento(plano, dia, ciclo) {
@@ -369,16 +377,16 @@ export function quadroGerenciamento(plano, dia, ciclo) {
     nota: "Maior número de contratos usado numa entrada do dia.",
   });
 
-  // 4. Ganho diário — ALVO. Não atingir não é erro; é só não ter chegado.
+  // 4. Meta diária — ALVO. Não atingir não é erro; é só não ter chegado.
   const res = num(d.resultado);
   linhas.push({
-    chave: "ganho_diario", label: "Ganho diário (alvo)",
+    chave: "ganho_diario", label: "Meta diária",
     definido: pos(p.ganhoDiarioAlvo), definidoTxt: brl(pos(p.ganhoDiarioAlvo)),
     hoje: res, hojeTxt: brl(res),
     status: res == null || !pos(p.ganhoDiarioAlvo) ? "neutro"
       : res >= p.ganhoDiarioAlvo ? "ok"
       : res > 0 ? "atencao" : "neutro",
-    nota: "Atingiu o alvo? O plano autoriza encerrar o dia.",
+    nota: "Bateu a meta? O plano autoriza encerrar o dia.",
   });
 
   // 5. Prejuízo diário — LIMITE rígido.
@@ -442,7 +450,6 @@ export function projecao(plano) {
   const wBase = (num(p.winRateAlvo) != null && p.winRateAlvo > 0 && p.winRateAlvo < 1) ? p.winRateAlvo : null;
   if (!dias || !opsDia || !risco || !c.payoff || wBase == null) return null;
 
-  const alvoDia = pos(p.ganhoDiarioAlvo);
   const limiteDia = pos(p.prejuizoDiarioLimite);
   const CENARIOS = [
     { chave: "pessimista", label: "Pessimista", delta: -0.10 },
@@ -454,7 +461,9 @@ export function projecao(plano) {
     const w = clamp(wBase + cn.delta, 0.05, 0.95);
     const expR = expectativaEmR(w, c.payoff);
     const bruto = opsDia * expR * risco;
-    const porDia = round2(clamp(bruto, limiteDia ? -limiteDia : null, alvoDia || null));
+    // Só o piso (limite de prejuízo): a meta diária não corta a média — o que
+    // passa dela é a gordura que a linha da meta mostra no gráfico.
+    const porDia = round2(clamp(bruto, limiteDia ? -limiteDia : null, null));
     const curva = [0];
     for (let d = 1; d <= dias; d++) curva.push(round2(porDia * d));
     const seq = sequenciaPerdasEsperada(dias * opsDia, w);
@@ -499,11 +508,11 @@ export function comparaProjecao(plano, real, diasOperados) {
   const realizado = round2(num(real && real.resultado) || 0);
   const desvio = round2(realizado - projetadoAteAqui);
 
-  const alvoDia = pos(p.ganhoDiarioAlvo), limiteDia = pos(p.prejuizoDiarioLimite);
+  const limiteDia = pos(p.prejuizoDiarioLimite);
   const f = (w, payoff, ops, risco) => {
     const e = expectativaEmR(w, payoff);
     if (e == null || !ops || !risco) return 0;
-    return round2(clamp(ops * e * risco, limiteDia ? -limiteDia : null, alvoDia || null) * d);
+    return round2(clamp(ops * e * risco, limiteDia ? -limiteDia : null, null) * d);
   };
   const w0 = base.winRateAlvo, p0 = c.payoff, n0 = proj.operacoesDia, r0 = c.riscoPorOperacao;
   const ref = f(w0, p0, n0, r0);
@@ -694,7 +703,7 @@ function alertasDeComportamento(ciclo, lista) {
     const dias = new Set(ovt.map(v => v.data)).size;
     out.push({ tipo: "overtrading", tom: "red",
       texto: `${opsTxt(ovt.length)} depois de o dia encerrar pelo plano (alvo ou limite) em ${dias} dia(s) ${periodoM}.`,
-      orientacao: `${dias === 1 ? "Em um dia" : `Em ${dias} dias`} ${periodo} você continuou operando depois de bater o alvo ou o limite de perda do dia. Bateu? Desligue e volte amanhã — é o plano protegendo o que você já fez.` });
+      orientacao: `${dias === 1 ? "Em um dia" : `Em ${dias} dias`} ${periodo} você continuou operando depois de bater a meta ou o limite de perda do dia. Bateu? Desligue e volte amanhã — é o plano protegendo o que você já fez.` });
   }
 
   // Aumentou a mão logo depois de uma perda (tentar recuperar no tamanho).
