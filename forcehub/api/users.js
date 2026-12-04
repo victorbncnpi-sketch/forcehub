@@ -59,6 +59,7 @@ export default async function handler(req, res) {
         const pu = publicUser(u);
         const hidePw = u.role === "superadmin" && u.user !== sess.user;
         pu.pw = hidePw ? null : revealPassword(u);
+        pu.createdAt = u.createdAt || null;   // para ordenar por "mais recentes" na tela
         return pu;
       });
       list.sort((a, b) => a.user.localeCompare(b.user));

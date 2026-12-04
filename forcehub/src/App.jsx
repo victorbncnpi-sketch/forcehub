@@ -2756,6 +2756,54 @@ const roleBadge = (r) => r === "superadmin"
 // Senha legível gerada no cliente (sem caracteres ambíguos) para o staff repassar.
 const genLegPass = (len = 10) => { const a = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let o = ""; for (let i = 0; i < len; i++) o += a[Math.floor(Math.random() * a.length)]; return o; };
 
+// ─── Clientes: busca, filtros e paginação (tudo no navegador) ────────────────
+// A lista inteira já vem do /api/users; filtrar aqui é instantâneo.
+const semAcento = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const ROLE_NOME = { client: "cliente", moderator: "moderador", superadmin: "super admin" };
+const CLI_POR_PAGINA = 25;
+const CLI_FILTROS_VAZIOS = { busca: "", papel: "todos", acesso: "todos", perm: "", ordem: "nome" };
+const hoje0 = () => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; };
+// Situação do acesso: "vencido", "vence30" (vence nos próximos 30 dias), "ativo" (com prazo) ou "semprazo".
+function situacaoAcesso(u) {
+  if (!u.expiry) return "semprazo";
+  const fim = new Date(String(u.expiry).slice(0, 10) + "T00:00:00"), t = hoje0();
+  if (fim < t) return "vencido";
+  return (fim - t) / 864e5 <= 30 ? "vence30" : "ativo";
+}
+// Texto onde a busca procura: login, nome, e-mail, telefone, papel, permissões
+// (sigla e nome) e a data de acesso (como aparece na tela).
+function textoBusca(u) {
+  const perms = u.role === "client" ? (u.perms || []) : [];
+  return semAcento([
+    u.user, u.name, u.email, u.phone, ROLE_NOME[u.role] || u.role,
+    ...perms.map(c => CAP_SHORT[c] + " " + CAP_LABELS[c]),
+    u.role !== "client" ? "acesso total" : "",
+    u.expiry ? new Date(String(u.expiry).slice(0, 10) + "T12:00:00").toLocaleDateString("pt-BR") : "sem prazo",
+  ].filter(Boolean).join(" "));
+}
+function filtrarClientes(list, f) {
+  const termos = semAcento(f.busca).split(/\s+/).filter(Boolean);
+  const out = list.filter(u => {
+    if (f.papel !== "todos" && u.role !== f.papel) return false;
+    if (f.acesso !== "todos" && situacaoAcesso(u) !== f.acesso) return false;
+    if (f.perm) {
+      const tem = u.role !== "client" || (u.perms || []).includes(f.perm.replace(/^!/, ""));
+      if (f.perm.startsWith("!") ? tem : !tem) return false;
+    }
+    if (termos.length) { const t = textoBusca(u); if (!termos.every(x => t.includes(x))) return false; }
+    return true;
+  });
+  const nome = (u) => semAcento(u.name || u.user);
+  const venc = (u) => u.expiry ? String(u.expiry).slice(0, 10) : "9999-99-99";
+  const cmp = {
+    nome: (a, b) => nome(a).localeCompare(nome(b)),
+    usuario: (a, b) => a.user.localeCompare(b.user),
+    recentes: (a, b) => (b.createdAt || 0) - (a.createdAt || 0) || nome(a).localeCompare(nome(b)),
+    vencimento: (a, b) => venc(a).localeCompare(venc(b)) || nome(a).localeCompare(nome(b)),
+  }[f.ordem] || (() => 0);
+  return out.sort(cmp);
+}
+
 function ClientesScreen({ session }) {
   const currentUser = session?.user;
   const isSuper = session?.role === "superadmin";
@@ -2769,6 +2817,20 @@ function ClientesScreen({ session }) {
   const [formError, setFormError] = useState("");
   const [demoMsg, setDemoMsg] = useState(null); // { ok, text }
   const [seeding, setSeeding] = useState(false);
+  const [filtros, setFiltros] = useState(CLI_FILTROS_VAZIOS);
+  const [pagina, setPagina] = useState(1);
+  // Qualquer mudança de filtro volta para a 1ª página.
+  const filtrar = (k, v) => { setFiltros(f => ({ ...f, [k]: v })); setPagina(1); };
+  const limparFiltros = () => { setFiltros(CLI_FILTROS_VAZIOS); setPagina(1); };
+  const filtrosAtivos = !!(filtros.busca.trim() || filtros.papel !== "todos" || filtros.acesso !== "todos" || filtros.perm);
+  const filtrados = useMemo(() => filtrarClientes(list, filtros), [list, filtros]);
+  const pag = pageInfo(filtrados, pagina, CLI_POR_PAGINA);
+  // Contagens para as opções dos filtros (sobre a lista inteira).
+  const contagem = useMemo(() => {
+    const c = { client: 0, moderator: 0, superadmin: 0, vencido: 0, vence30: 0, ativo: 0, semprazo: 0 };
+    for (const u of list) { c[u.role] = (c[u.role] || 0) + 1; c[situacaoAcesso(u)]++; }
+    return c;
+  }, [list]);
 
   const seedDemo = async () => {
     if (seeding) return;
@@ -2856,7 +2918,9 @@ function ClientesScreen({ session }) {
     <div className="fh-page" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, color: T.dim }}>
-          {list.length} {list.length === 1 ? "usuário" : "usuários"}
+          {filtrosAtivos
+            ? <>{filtrados.length} de {list.length} {list.length === 1 ? "usuário" : "usuários"}</>
+            : <>{list.length} {list.length === 1 ? "usuário" : "usuários"}</>}
           {!isSuper && <span style={{ marginLeft: 6 }}>· apenas o super admin não pode ser alterado</span>}
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -2869,16 +2933,48 @@ function ClientesScreen({ session }) {
       {demoMsg && <Banner tone={demoMsg.ok ? "green" : "red"}>{demoMsg.text}</Banner>}
       {error && <Banner tone="red">{error}</Banner>}
 
+      {/* Busca e filtros */}
+      {!loading && list.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ position: "relative" }}>
+            <span aria-hidden="true" style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: T.dim, display: "flex", pointerEvents: "none" }}><Icon name="search" size={16} /></span>
+            <Input type="search" value={filtros.busca} onChange={e => filtrar("busca", e.target.value)} aria-label="Buscar usuários"
+              placeholder="Buscar por nome, login, e-mail, telefone, papel, permissão ou data de acesso…" style={{ width: "100%", paddingLeft: 36 }} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {[
+              ["papel", "Papel", [["todos", "Todos os papéis"], ["client", `Clientes (${contagem.client || 0})`], ["moderator", `Moderadores (${contagem.moderator || 0})`], ["superadmin", `Super admin (${contagem.superadmin || 0})`]]],
+              ["acesso", "Acesso", [["todos", "Qualquer acesso"], ["semprazo", `Sem prazo (${contagem.semprazo})`], ["ativo", `Com prazo, em dia (${contagem.ativo})`], ["vence30", `Vence em até 30 dias (${contagem.vence30})`], ["vencido", `Vencidos (${contagem.vencido})`]]],
+              ["perm", "Permissão", [["", "Qualquer permissão"], ...PAGE_CAPS.flatMap(c => [[c, "Com " + CAP_LABELS[c]], ["!" + c, "Sem " + CAP_LABELS[c]]])]],
+              ["ordem", "Ordenar", [["nome", "Ordem: nome (A–Z)"], ["usuario", "Ordem: login (A–Z)"], ["recentes", "Ordem: mais recentes"], ["vencimento", "Ordem: vence primeiro"]]],
+            ].map(([k, rot, ops]) => {
+              const ativo = k !== "ordem" && filtros[k] !== CLI_FILTROS_VAZIOS[k];
+              return (
+                <select key={k} className="fh-btn" aria-label={rot} value={filtros[k]} onChange={e => filtrar(k, e.target.value)}
+                  style={{ padding: "7px 10px", borderRadius: 8, fontSize: 12.5, fontWeight: 600, colorScheme: "dark", maxWidth: "100%", border: "1px solid " + (ativo ? T.lineGold : T.line), background: ativo ? T.goldSoft : "transparent", color: ativo ? T.gold : T.mut }}>
+                  {ops.map(([v, l]) => <option key={v} value={v} style={{ background: T.panel, color: T.text }}>{l}</option>)}
+                </select>
+              );
+            })}
+            {filtrosAtivos && <Button variant="ghost" size="sm" onClick={limparFiltros}>Limpar filtros</Button>}
+          </div>
+        </div>
+      )}
+
       {loading ? <Loading label="Carregando usuários..." />
         : list.length === 0 ? <EmptyState icon={<Icon name="users" size={40} />} title="Nenhum usuário" desc="Cadastre o primeiro acesso clicando no botão acima." />
-        : (
+        : filtrados.length === 0 ? (
+          <EmptyState icon={<Icon name="search" size={40} />} title="Nenhum usuário encontrado" desc="Nenhum usuário combina com a busca e os filtros escolhidos.">
+            <Button variant="ghost" size="sm" onClick={limparFiltros}>Limpar filtros</Button>
+          </EmptyState>
+        ) : (
           <Card style={{ overflow: "hidden" }}>
             <div className="fh-scroll-x">
               <div style={{ minWidth: 700 }}>
                 <div style={{ display: "grid", gridTemplateColumns: COLS, gap: 10, padding: "12px 16px", borderBottom: "1px solid " + T.line, background: T.panel2 }}>
                   {["USUÁRIO", "NOME", "PAPEL", "PERMISSÕES", "ACESSO ATÉ", ""].map((h, i) => <div key={i} style={{ fontSize: 10, color: T.dim, letterSpacing: 0.4, textAlign: i === 5 ? "right" : "left" }}>{h}</div>)}
                 </div>
-                {list.map(u => (
+                {pag.slice.map(u => (
                   <div key={u.user} style={{ display: "grid", gridTemplateColumns: COLS, gap: 10, padding: "12px 16px", borderBottom: "1px solid " + T.line, alignItems: "center" }}>
                     <div style={{ fontSize: 14, color: T.text, fontFamily: T.mono, display: "flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis" }}>{u.user}{u.user === currentUser && <span style={{ fontSize: 10, color: T.dim }}>(você)</span>}</div>
                     <div style={{ overflow: "hidden" }}>
@@ -2898,6 +2994,7 @@ function ClientesScreen({ session }) {
                 ))}
               </div>
             </div>
+            <Pager info={pag} setPage={(n) => { setPagina(n); try { document.querySelector(".fh-page").scrollTop = 0; } catch (_) {} }} label={filtrosAtivos ? "usuários encontrados" : "usuários"} />
           </Card>
         )}
 
