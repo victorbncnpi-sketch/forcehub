@@ -49,6 +49,7 @@ input, textarea { font-family: inherit; }
 @keyframes fh-spin { to { transform: rotate(360deg); } }
 @keyframes fh-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
+.fh-side-mini { display: none !important; }
 .fh-shell { display: grid; grid-template-columns: 232px 1fr; grid-template-rows: 100vh; height: 100vh; overflow: hidden; }
 .fh-side { display: flex; flex-direction: column; background: #101012; border-right: 1px solid ${T.line}; min-height: 0; }
 .fh-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
@@ -79,7 +80,10 @@ input, textarea { font-family: inherit; }
 
 @media (max-width: 860px) {
   .fh-shell { grid-template-columns: 64px 1fr; }
-  .fh-nav-label, .fh-brand-text, .fh-side-detail { display: none; }
+  /* !important: o perfil tem display inline (flex) que venceria a classe. */
+  .fh-nav-label, .fh-brand-text, .fh-side-detail { display: none !important; }
+  .fh-side-mini { display: flex !important; }
+  .fh-side-rodape { flex-direction: column; gap: 10px !important; }
   /* Fora da barra lateral (ex.: página pública de oferta) o nome continua. */
   .fh-logo-full .fh-brand-text { display: inline; }
   .fh-page { padding: 16px; }
@@ -91,9 +95,16 @@ input, textarea { font-family: inherit; }
 .fh-notif-painel { position: fixed; left: 240px; bottom: 14px; width: 460px; max-height: min(680px, calc(100vh - 28px)); z-index: 90; display: flex; flex-direction: column; animation: fh-fade .15s ease; }
 @media (max-width: 860px) { .fh-notif-painel { left: 72px; right: 8px; width: auto; } }
 @media (max-width: 520px) { .fh-notif-painel { left: 8px; right: 8px; top: 8px; bottom: 8px; max-height: none; } }
+.fh-notif-item { display: flex; gap: 10px; padding: 11px 14px; border-bottom: 1px solid ${T.line}; align-items: flex-start; background: transparent; transition: background .12s; }
+.fh-notif-item[data-estado="nova"] { background: rgba(251,191,36,.04); }
+.fh-notif-item[data-estado="marcada"] { background: ${T.goldSoft}; }
 .fh-notif-item:hover { background: ${T.panel2}; }
+.fh-notif-acoes { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; flex-shrink: 0; }
+.fh-notif-acoes button { background: transparent; border: none; width: 30px; height: 30px; padding: 0; border-radius: 7px; }
+.fh-notif-acoes button:hover { background: ${T.line}; }
 .fh-notif-item:hover .fh-notif-acoes, .fh-notif-item:focus-within .fh-notif-acoes { opacity: 1; }
-@media (hover: none) { .fh-notif-acoes { opacity: 1 !important; } }
+/* Toque: sem "passar o mouse", as ações ficam sempre à vista e maiores. */
+@media (hover: none) { .fh-notif-acoes { opacity: 1 !important; gap: 6px; } .fh-notif-acoes button { width: 36px; height: 36px; } }
 `;
 
 export function GlobalStyle() {

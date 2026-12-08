@@ -42,8 +42,10 @@ function textoDoEnvio(e) {
   const partes = [];
   if (e.dia && e.dia.ops) partes.push(`${brl(e.dia.resultado)} em ${plural(e.dia.ops, "operação", "operações")}`);
   const v = (e.violacoes || []).length;
-  if (v) partes.push(`${plural(v, "regra do plano quebrada", "regras do plano quebradas")}`);
-  if (e.emocional) partes.push(`humor ${e.emocional}/5`);
+  if (v) partes.push(plural(v, "violação do plano", "violações do plano"));
+  // Humor só quando foge do neutro (3 é o padrão de quem não marca nada).
+  const HUMOR = { 1: "😖 muito ruim", 2: "😕 ruim", 4: "🙂 bom", 5: "😄 muito bom" };
+  if (HUMOR[e.emocional]) partes.push("humor " + HUMOR[e.emocional]);
   const anexos = [e.temRelatorio && "relatório", e.temPrint && "print"].filter(Boolean);
   if (anexos.length) partes.push("com " + anexos.join(" e "));
   const linha = partes.join(" · ");
@@ -386,7 +388,10 @@ export default async function handler(req, res) {
       if (existente && existente.status === "analisado" && !staff) {
         return erro(res, 409, "Este dia já foi analisado. Fale com o mentor para reabrir.");
       }
-      const id = existente ? existente.id : String(Date.now());
+      // id = instante do envio; nunca repete um id existente (dois envios no
+      // mesmo milissegundo ficariam com o mesmo id e um "acharia" o outro).
+      let id = existente ? existente.id : String(Date.now());
+      while (!existente && envios.some(e => e.id === id)) id = String(Number(id) + 1);
       const envio = {
         id, data,
         resumo: txt(body.resumo, 2000),
@@ -463,7 +468,9 @@ export default async function handler(req, res) {
       const envios = await lerEnvios(redis, alvo);
       const i = envios.findIndex(e => e.id === txt(body.envioId, 24));
       if (i < 0 || !envios[i].feedback) return erro(res, 404, "Feedback não encontrado.");
-      const replica = txt(body.replica, 800);
+      // A pergunta vai junto com a 1ª leitura do feedback. Depois de lido, só
+      // um feedback novo do mentor reabre (evita sobrescrever e re-notificar).
+      const replica = envios[i].feedback.lido ? "" : txt(body.replica, 800);
       envios[i] = {
         ...envios[i],
         feedback: {

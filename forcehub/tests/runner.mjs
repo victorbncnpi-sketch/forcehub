@@ -32,6 +32,7 @@ export function fakeRedis() {
     // Hash, como o Upstash: hset(k, {campo: valor}), hgetall -> objeto ou null.
     hset: async (k, obj) => { stats.set++; const h = db.has(k) ? JSON.parse(db.get(k)) : {}; Object.assign(h, JSON.parse(JSON.stringify(obj))); db.set(k, JSON.stringify(h)); return Object.keys(obj).length; },
     hgetall: async k => { stats.get++; if (!db.has(k)) return null; const h = JSON.parse(db.get(k)); return Object.keys(h).length ? h : null; },
+    hlen: async k => { if (!db.has(k)) return 0; return Object.keys(JSON.parse(db.get(k))).length; },
     hdel: async (k, ...campos) => { stats.del++; if (!db.has(k)) return 0; const h = JSON.parse(db.get(k)); let n = 0; for (const c of campos) if (c in h) { delete h[c]; n++; } db.set(k, JSON.stringify(h)); return n; } };
 }
 // req/res falsos no formato que a Vercel entrega.

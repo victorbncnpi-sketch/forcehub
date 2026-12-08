@@ -21,7 +21,7 @@ import {
 import cohortHandler from "./_cohort";
 import seedDemoHandler from "./_seed-demo";
 import produtosHandler from "./_produtos";
-import notifHandler from "./_notificacoes";
+import notifHandler, { apagarCaixa } from "./_notificacoes";
 
 const USER_RE = /^[a-z0-9._-]{3,32}$/;
 // Garante e-mail válido e não usado por outra conta (para reset/alertas futuros).
@@ -113,7 +113,10 @@ export default async function handler(req, res) {
         }
         // Papel e permissões: qualquer staff, mas nunca sobre o super admin.
         if (!targetIsSuper) {
+          const eraEquipe = target.role === "moderator";
           if (body.role === "moderator" || body.role === "client") target.role = body.role;
+          // Deixou de ser da equipe: a caixa de notificações (com dados de alunos) sai junto.
+          if (eraEquipe && target.role === "client") await apagarCaixa(redis, uid);
           if (target.role === "client") target.perms = sanitizePerms("perms" in body ? body.perms : target.perms);
           else delete target.perms; // staff não usa permissões granulares
         }
@@ -127,6 +130,8 @@ export default async function handler(req, res) {
         if (targetIsSuper) return res.status(403).json({ ok: false, error: "O super admin não pode ser removido." });
         delete users[uid];
         await saveUsers(users);
+        // Uma conta nova com o mesmo login não herda as notificações da anterior.
+        await apagarCaixa(redis, uid);
         return res.status(200).json({ ok: true });
       }
 

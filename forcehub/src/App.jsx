@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { api, resizeImage, parseProfitCsv, ehMes, rotuloMes, mesesDe } from "./shared";
 import PersonalScreen from "./personal";
 import ProdutosScreen, { OfertaPublica } from "./produtos";
@@ -239,7 +239,12 @@ function Shell({ session, active, onNavigate, onLogout, onUpdateSession, onAbrir
         </nav>
         <div style={{ padding: 14, borderTop: "1px solid " + T.line }}>
           {/* Perfil + sino de notificações (só a equipe). No celular o perfil some e fica o sino. */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 10 }}>
+          <div className="fh-side-rodape" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 10 }}>
+          {/* Celular (barra estreita): o perfil vira só um ícone. */}
+          <button className="fh-btn fh-side-mini" onClick={() => setProfileOpen(true)} title="Editar meu perfil" aria-label="Editar meu perfil"
+            style={{ background: "transparent", border: "1px solid " + T.line, borderRadius: 9, width: 36, height: 36, padding: 0, color: T.mut }}>
+            <Icon name="edit" size={16} />
+          </button>
           <div className="fh-side-detail" role="button" tabIndex={0} title="Editar meu perfil"
             onClick={() => setProfileOpen(true)}
             onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setProfileOpen(true); } }}
@@ -4606,6 +4611,8 @@ export default function App() {
   const [active, setActive] = useState("panorama");
   // Aonde uma notificação leva no Personal Trader: { tipo, user, envioId, n }.
   const [alvoPersonal, setAlvoPersonal] = useState(null);
+  // Estável (o sino é memo): leva ao aluno da notificação.
+  const abrirAviso = useCallback((link) => { setAlvoPersonal({ ...link, n: Date.now() }); setActive("personal"); }, []);
   const [booting, setBooting] = useState(true);
   // Conta ativa (real | sim), compartilhada por Diário, Dashboard e Conselheiro
   // e lembrada entre sessões.
@@ -4626,6 +4633,7 @@ export default function App() {
   }, []);
 
   const logout = async () => {
+    setAlvoPersonal(null);
     try { await api.post("/api/auth", { action: "logout" }); } catch (e) {}
     setSession(null); setActive("panorama");
   };
@@ -4667,12 +4675,12 @@ export default function App() {
       <GlobalStyle />
       <ConfirmHost />
       <Shell session={session} active={current} onNavigate={setActive} onLogout={logout} onUpdateSession={setSession}
-        onAbrirAviso={(link) => { setAlvoPersonal({ ...link, n: Date.now() }); setActive("personal"); }}>
+        onAbrirAviso={abrirAviso}>
         {current === "panorama" && <PanoramaScreen session={session} />}
         {current === "carteira" && <CarteiraScreen session={session} canWrite={can(session, "carteira_write")} canPortfolio={can(session, "portfolio")} />}
         {current === "conselheiro" && <ConselheiroScreen userId={session?.user} account={account} setAccount={setAccount} />}
         {current === "estudos" && <EstudosScreen />}
-        {current === "personal" && <PersonalScreen session={session} alvo={alvoPersonal} />}
+        {current === "personal" && <PersonalScreen session={session} alvo={alvoPersonal} onAlvoUsado={() => setAlvoPersonal(null)} />}
         {current === "produtos" && <ProdutosScreen session={session} />}
         {current === "trades" && <TradesScreen session={session} account={account} setAccount={setAccount} />}
         {current === "dashboard" && <DashboardScreen session={session} account={account} setAccount={setAccount} />}

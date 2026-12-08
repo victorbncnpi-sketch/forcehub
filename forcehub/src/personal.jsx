@@ -1665,11 +1665,16 @@ function SessaoZero({ alvo, disponiveis, onPronto, onCancelar }) {
 // os três painéis (performance, relatório, resumo), o Quadro com as violações
 // já marcadas, as tags a um clique (ou a uma tecla) e os snippets que ele mesmo
 // já escreveu antes. Nada de rolar para procurar informação.
-function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano }) {
+function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano, onSujo }) {
   const [fb, setFb] = useState(() => ({
     geral: (envio.feedback && envio.feedback.geral) || "",
     porOperacao: JSON.parse(JSON.stringify((envio.feedback && envio.feedback.porOperacao) || {})),
   }));
+  // Avisa o painel quando há feedback escrito e ainda não publicado (para
+  // perguntar antes de sair por uma notificação).
+  const fbInicial = useRef(JSON.stringify(fb));
+  useEffect(() => { if (onSujo) onSujo(JSON.stringify(fb) !== fbInicial.current); }, [fb]);
+  useEffect(() => () => { if (onSujo) onSujo(false); }, []);
   const [selId, setSelId] = useState((envio.operacoes[0] || {}).id || null);
   const [categoria, setCategoria] = useState("decisao");
   const [zoom, setZoom] = useState(null);
@@ -1725,6 +1730,8 @@ function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano
   // enquanto o cursor está num campo de texto.
   useEffect(() => {
     const onKey = (e) => {
+      // Teclas dentro de um painel/diálogo aberto (ex.: notificações) não são atalhos daqui.
+      if (e.target && e.target.closest && e.target.closest('[role="dialog"]')) return;
       const alvo = e.target && e.target.tagName;
       const digitando = alvo === "INPUT" || alvo === "TEXTAREA" || alvo === "SELECT";
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); publicar(); return; }
@@ -1783,6 +1790,25 @@ function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano
               <div style={{ padding: 14, fontSize: 13, color: envio.resumo ? T.text : T.dim, lineHeight: 1.7, whiteSpace: "pre-line" }}>{envio.resumo || "Sem resumo escrito."}</div>
             </Card>
           </div>
+
+          {/* Pergunta do aluno sobre o feedback (no topo, para quem chega pela notificação) */}
+          {envio.feedback && envio.feedback.replica && (() => {
+            const fbk = envio.feedback;
+            const respondida = fbk.replicaEm && fbk.atualizadoEm && fbk.atualizadoEm > fbk.replicaEm;
+            const fmt = (t) => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+            return (
+              <Card style={{ padding: 16, borderColor: respondida ? T.line : T.lineGold, background: respondida ? T.panel : T.goldSoft, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 11, color: respondida ? T.mut : T.gold, letterSpacing: 0.4, textTransform: "uppercase", fontWeight: 700 }}>
+                    💬 Pergunta do aluno sobre o feedback{fbk.replicaEm ? " · " + fmt(fbk.replicaEm) : ""}
+                  </span>
+                  {respondida && <Badge tone="green">Feedback atualizado em {fmt(fbk.atualizadoEm)}</Badge>}
+                </div>
+                <div style={{ fontSize: 14, color: T.text, lineHeight: 1.6 }}>{fbk.replica}</div>
+                {!respondida && <div style={{ fontSize: 12, color: T.dim }}>O aluno foi avisado de que a resposta vem na análise do próximo dia — ou complete o feedback deste dia abaixo e publique de novo (ele é avisado).</div>}
+              </Card>
+            );
+          })()}
 
           {/* Operações: clicar seleciona; a seleção recebe as tags e o comentário */}
           <Card style={{ overflow: "hidden" }}>
@@ -1859,16 +1885,6 @@ function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano
             })}
             {!ops.length && <div style={{ padding: 20, fontSize: 13, color: T.dim, textAlign: "center" }}>Este envio não tem operações — só o resumo escrito.</div>}
           </Card>
-
-          {envio.feedback && envio.feedback.replica && (
-            <Card style={{ padding: 16, borderColor: T.lineGold, background: T.goldSoft, display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ fontSize: 11, color: T.gold, letterSpacing: 0.4, textTransform: "uppercase", fontWeight: 700 }}>
-                💬 Pergunta do aluno sobre o feedback{envio.feedback.replicaEm ? " · " + new Date(envio.feedback.replicaEm).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
-              </div>
-              <div style={{ fontSize: 14, color: T.text, lineHeight: 1.6 }}>{envio.feedback.replica}</div>
-              <div style={{ fontSize: 12, color: T.dim }}>Para responder, complete o feedback abaixo e publique de novo — o aluno é avisado.</div>
-            </Card>
-          )}
 
           <Card style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -2243,13 +2259,17 @@ function DemoCriado({ d, onFechar, onAbrir }) {
   );
 }
 
-function PersonalMentor({ session, alvo }) {
+function PersonalMentor({ session, alvo, onAlvoUsado }) {
   const [dados, setDados] = useState(null);
+  const dadosRef = useRef(null);
+  dadosRef.current = dados;
   const [tags, setTags] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
   const [aba, setAba] = useState("fila");
   const [vista, setVista] = useState(null);       // { tipo, user, envioId }
+  const [aviso, setAviso] = useState("");
+  const rascunhoSujo = useRef(false);              // feedback em edição, não publicado (TelaAnalise)
   const [jornada, setJornada] = useState(null);
   const [ajustando, setAjustando] = useState(false);
   // Aluno de demonstração: cria conta + ciclo vitrine + pregões fictícios.
@@ -2279,19 +2299,43 @@ function PersonalMentor({ session, alvo }) {
   // Abre um aluno: a lista traz só o cabeçalho de cada envio (a fila tem que ser
   // barata); a jornada completa só é buscada quando o mentor entra de fato.
   const abrir = async (user, tipo, envioId) => {
-    setJornada(null);
+    setJornada(null); setAviso("");
     setVista({ tipo, user, envioId });
     try {
-      const j = await api.get("/api/personal?user=" + encodeURIComponent(user));
+      // Aluno que entrou depois que esta lista carregou: recarrega antes.
+      // (Com a lista ainda carregando pela 1ª vez, ela já vai trazer o aluno.)
+      const naLista = !dadosRef.current || ((dadosRef.current.alunos) || []).some(a => a.user === user);
+      const [j] = await Promise.all([api.get("/api/personal?user=" + encodeURIComponent(user)), naLista ? null : carregar()]);
+      // Ciclo apagado (ex.: a notificação é de antes): volta à lista com aviso.
+      if (!j || !j.ciclo) {
+        setVista(null); setJornada(null);
+        setAviso("Este aluno não está mais no Personal Trader (o ciclo foi encerrado e apagado).");
+        if (naLista) carregar();
+        return;
+      }
       // Análise de um dia que não existe mais (o aluno removeu): mostra a ficha.
-      if (tipo === "analise" && !((j && j.envios) || []).some(e => e.id === envioId)) setVista({ tipo: "ficha", user });
+      if (tipo === "analise" && !(j.envios || []).some(e => e.id === envioId)) setVista({ tipo: "ficha", user });
       setJornada(j);
     }
     catch (e) { setErro(e.message); setVista(null); }
   };
   // Vindo de uma notificação: abre direto a análise do dia ou a ficha do aluno.
+  // Se houver um feedback sendo escrito e não publicado, pergunta antes.
   useEffect(() => {
-    if (alvo && alvo.user) abrir(alvo.user, alvo.tipo === "analise" ? "analise" : "ficha", alvo.envioId);
+    if (!alvo || !alvo.user) return;
+    const tipo = alvo.tipo === "analise" ? "analise" : "ficha";
+    if (onAlvoUsado) onAlvoUsado();     // consumida: não reabre ao voltar à página
+    (async () => {
+      const mesmo = vista && vista.user === alvo.user && vista.tipo === tipo && (tipo !== "analise" || vista.envioId === alvo.envioId);
+      if (mesmo && jornada) return;     // já está aberta: não recarrega (nem perde o rascunho)
+      if (rascunhoSujo.current && !(await confirmDialog({
+        title: "Sair sem publicar o feedback?",
+        message: "O feedback que você está escrevendo neste dia ainda não foi publicado e será perdido.",
+        confirmLabel: "Sair sem publicar", tone: "danger",
+      }))) return;
+      rascunhoSujo.current = false;
+      abrir(alvo.user, tipo, alvo.envioId);
+    })();
   }, [alvo && alvo.n]);
   const recarregarTudo = async () => {
     await carregar();
@@ -2322,7 +2366,7 @@ function PersonalMentor({ session, alvo }) {
     if (!envio) { fechar(); return null; }
     return <>
       {ajustando && <AjustarPlano aluno={alunoDe(vista.user)} jornada={jornada} onFechar={() => setAjustando(false)} onSalvo={recarregarTudo} />}
-      <TelaAnalise aluno={alunoDe(vista.user)} envio={envio} tags={tags} onVoltar={fechar}
+      <TelaAnalise aluno={alunoDe(vista.user)} envio={envio} tags={tags} onVoltar={fechar} onSujo={(v) => { rascunhoSujo.current = v; }}
         onPublicado={async () => { await recarregarTudo(); fechar(); }} onAjustarPlano={() => setAjustando(true)} />
     </>;
   }
@@ -2347,6 +2391,7 @@ function PersonalMentor({ session, alvo }) {
 
   return (
     <div className="fh-page" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {aviso && <Banner tone="gold">{aviso}</Banner>}
       <Card style={{ padding: "13px 18px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ fontSize: 13, color: T.dim }}>
           <b style={{ color: T.text }}>{alunos.filter(a => a.status === "ativo").length}</b> em acompanhamento ·
@@ -2439,7 +2484,7 @@ function PersonalMentor({ session, alvo }) {
 // ─── Entrada do módulo ───────────────────────────────────────────────────────
 // Equipe vê o painel do mentor; cliente vê a própria jornada. Não há alternância
 // manual: o papel decide, como no resto do hub.
-export default function PersonalScreen({ session, alvo }) {
+export default function PersonalScreen({ session, alvo, onAlvoUsado }) {
   const staff = session && (session.role === "superadmin" || session.role === "moderator");
-  return staff ? <PersonalMentor session={session} alvo={alvo} /> : <PersonalAluno session={session} />;
+  return staff ? <PersonalMentor session={session} alvo={alvo} onAlvoUsado={onAlvoUsado} /> : <PersonalAluno session={session} />;
 }
