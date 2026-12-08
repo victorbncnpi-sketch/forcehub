@@ -434,7 +434,12 @@ secao("DADOS FICTÍCIOS — só aluno de teste");
 async function comTeste(planoExtra = {}) {
   const ctx = await ambiente();
   ctx.users["cliente.teste"] = { user: "cliente.teste", name: "Cliente Teste", role: "client", perms: ["personal"] };
-  await post(ctx, MENTOR, { action: "ciclo", nome: "Cliente Teste", inicio: "2026-11-18", diasPrevistos: 30,
+  // Início = hoje (relativo ao calendário): assim os 12 pregões fictícios caem
+  // sempre ANTES do início e o teste de "o ciclo recua para o 1º dia fictício"
+  // vale em qualquer data. (Com uma data fixa, o teste envelhecia: a regra só
+  // antecipa o início, nunca o adia.)
+  const hojeBR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+  await post(ctx, MENTOR, { action: "ciclo", nome: "Cliente Teste", inicio: hojeBR, diasPrevistos: 30,
     diagnostico: { capitalOperacional: 9000 }, plano: { ...PLANO, ...planoExtra } }, { user: "cliente.teste" });
   return ctx;
 }
