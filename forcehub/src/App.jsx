@@ -3,6 +3,7 @@ import { api, resizeImage, parseProfitCsv, ehMes, rotuloMes, mesesDe } from "./s
 import PersonalScreen from "./personal";
 import ProdutosScreen, { OfertaPublica } from "./produtos";
 import EstudoFluxo from "./estudo-fluxo";
+import SinoNotificacoes from "./notificacoes";
 import { T, GlobalStyle, Logo, Button, Badge, Card, Field, Input, EmptyState, Stat, Banner, Disclaimer, Tabs, Modal, Section, Dots, Spinner, Loading, Icon, confirmDialog, ConfirmHost, MesSelect, pageInfo, Pager } from "./ui";
 
 // ─── Permissões (espelham api/_auth.js) ──────────────────────────────────────
@@ -211,7 +212,9 @@ function firstAllowed(session) {
   return n ? n.key : "panorama";
 }
 
-function Shell({ session, active, onNavigate, onLogout, onUpdateSession, children }) {
+const isStaffRole = (r) => r === "superadmin" || r === "moderator";
+
+function Shell({ session, active, onNavigate, onLogout, onUpdateSession, onAbrirAviso, children }) {
   const [time, setTime] = useState(new Date());
   const [profileOpen, setProfileOpen] = useState(false);
   useEffect(() => { const t = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(t); }, []);
@@ -235,10 +238,12 @@ function Shell({ session, active, onNavigate, onLogout, onUpdateSession, childre
           ))}
         </nav>
         <div style={{ padding: 14, borderTop: "1px solid " + T.line }}>
+          {/* Perfil + sino de notificações (só a equipe). No celular o perfil some e fica o sino. */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 10 }}>
           <div className="fh-side-detail" role="button" tabIndex={0} title="Editar meu perfil"
             onClick={() => setProfileOpen(true)}
             onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setProfileOpen(true); } }}
-            style={{ marginBottom: 10, cursor: "pointer", borderRadius: 8, padding: "8px 10px", margin: "-8px -10px 4px", transition: "background .12s", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+            style={{ flex: 1, minWidth: 0, cursor: "pointer", borderRadius: 8, padding: "8px 10px", margin: "-8px 0 -8px -10px", transition: "background .12s", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
             onMouseEnter={e => { e.currentTarget.style.background = T.line; }}
             onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}>
             <div style={{ minWidth: 0 }}>
@@ -248,6 +253,8 @@ function Shell({ session, active, onNavigate, onLogout, onUpdateSession, childre
                 : session?.expiry && <div style={{ fontSize: 11, color: T.dim, marginTop: 4 }}>acesso até {new Date(session.expiry).toLocaleDateString("pt-BR")}</div>}
             </div>
             <Icon name="edit" size={15} color={T.dim} />
+          </div>
+          {isStaffRole(session?.role) && <SinoNotificacoes onAbrir={onAbrirAviso} />}
           </div>
           <Button variant="ghost" size="sm" onClick={onLogout} style={{ width: "100%" }}>Sair</Button>
         </div>
@@ -4597,6 +4604,8 @@ function EstudosScreen() {
 export default function App() {
   const [session, setSession] = useState(null);
   const [active, setActive] = useState("panorama");
+  // Aonde uma notificação leva no Personal Trader: { tipo, user, envioId, n }.
+  const [alvoPersonal, setAlvoPersonal] = useState(null);
   const [booting, setBooting] = useState(true);
   // Conta ativa (real | sim), compartilhada por Diário, Dashboard e Conselheiro
   // e lembrada entre sessões.
@@ -4657,12 +4666,13 @@ export default function App() {
     <>
       <GlobalStyle />
       <ConfirmHost />
-      <Shell session={session} active={current} onNavigate={setActive} onLogout={logout} onUpdateSession={setSession}>
+      <Shell session={session} active={current} onNavigate={setActive} onLogout={logout} onUpdateSession={setSession}
+        onAbrirAviso={(link) => { setAlvoPersonal({ ...link, n: Date.now() }); setActive("personal"); }}>
         {current === "panorama" && <PanoramaScreen session={session} />}
         {current === "carteira" && <CarteiraScreen session={session} canWrite={can(session, "carteira_write")} canPortfolio={can(session, "portfolio")} />}
         {current === "conselheiro" && <ConselheiroScreen userId={session?.user} account={account} setAccount={setAccount} />}
         {current === "estudos" && <EstudosScreen />}
-        {current === "personal" && <PersonalScreen session={session} />}
+        {current === "personal" && <PersonalScreen session={session} alvo={alvoPersonal} />}
         {current === "produtos" && <ProdutosScreen session={session} />}
         {current === "trades" && <TradesScreen session={session} account={account} setAccount={setAccount} />}
         {current === "dashboard" && <DashboardScreen session={session} account={account} setAccount={setAccount} />}

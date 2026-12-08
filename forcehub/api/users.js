@@ -15,12 +15,13 @@ import {
 } from "./_auth";
 // Sub-rotas de staff agrupadas nesta função (economia de funções na Vercel).
 // As URLs antigas seguem via rewrites: /api/cohort -> ?fn=cohort, /api/seed-demo
-// -> ?fn=seeddemo, /api/produtos -> ?fn=produtos. Cada handler faz a própria
+// -> ?fn=seeddemo, /api/produtos -> ?fn=produtos, /api/notificacoes -> ?fn=notif. Cada handler faz a própria
 // checagem de sessão/permissão (a vitrine de produtos tem até rota pública: o
 // link de compartilhamento).
 import cohortHandler from "./_cohort";
 import seedDemoHandler from "./_seed-demo";
 import produtosHandler from "./_produtos";
+import notifHandler from "./_notificacoes";
 
 const USER_RE = /^[a-z0-9._-]{3,32}$/;
 // Garante e-mail válido e não usado por outra conta (para reset/alertas futuros).
@@ -39,6 +40,7 @@ export default async function handler(req, res) {
   if (fn === "cohort") return cohortHandler(req, res);
   if (fn === "seeddemo") return seedDemoHandler(req, res);
   if (fn === "produtos") return produtosHandler(req, res);
+  if (fn === "notif") return notifHandler(req, res);
 
   const redis = getRedis();
   if (!redis) return res.status(503).json({ ok: false, error: "Banco não configurado (defina UPSTASH_REDIS_REST_URL/TOKEN)." });

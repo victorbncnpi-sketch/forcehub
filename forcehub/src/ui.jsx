@@ -87,6 +87,13 @@ input, textarea { font-family: inherit; }
 @media (max-width: 720px) {
   .fh-diary { position: fixed !important; inset: 0; width: auto !important; z-index: 80; }
 }
+/* Painel de notificações: sai do rodapé da barra lateral, perto do sino. */
+.fh-notif-painel { position: fixed; left: 240px; bottom: 14px; width: 460px; max-height: min(680px, calc(100vh - 28px)); z-index: 90; display: flex; flex-direction: column; animation: fh-fade .15s ease; }
+@media (max-width: 860px) { .fh-notif-painel { left: 72px; right: 8px; width: auto; } }
+@media (max-width: 520px) { .fh-notif-painel { left: 8px; right: 8px; top: 8px; bottom: 8px; max-height: none; } }
+.fh-notif-item:hover { background: ${T.panel2}; }
+.fh-notif-item:hover .fh-notif-acoes, .fh-notif-item:focus-within .fh-notif-acoes { opacity: 1; }
+@media (hover: none) { .fh-notif-acoes { opacity: 1 !important; } }
 `;
 
 export function GlobalStyle() {
@@ -343,6 +350,7 @@ export function Dots() {
 
 // ─── Ícones SVG (estilo linha, herdam a cor via currentColor) ─────────────────
 const ICON_PATHS = {
+  bell: <><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></>,
   panorama: <><line x1="4" y1="20" x2="4" y2="4" /><line x1="4" y1="20" x2="20" y2="20" /><rect x="8" y="11" width="3.4" height="6" /><rect x="14" y="7" width="3.4" height="10" /></>,
   carteira: <><polyline points="3 16 9 10 13 14 21 6" /><polyline points="15 6 21 6 21 12" /></>,
   conselheiro: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.4" /></>,

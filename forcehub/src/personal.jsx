@@ -1860,6 +1860,16 @@ function TelaAnalise({ aluno, envio, tags, onVoltar, onPublicado, onAjustarPlano
             {!ops.length && <div style={{ padding: 20, fontSize: 13, color: T.dim, textAlign: "center" }}>Este envio não tem operações — só o resumo escrito.</div>}
           </Card>
 
+          {envio.feedback && envio.feedback.replica && (
+            <Card style={{ padding: 16, borderColor: T.lineGold, background: T.goldSoft, display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 11, color: T.gold, letterSpacing: 0.4, textTransform: "uppercase", fontWeight: 700 }}>
+                💬 Pergunta do aluno sobre o feedback{envio.feedback.replicaEm ? " · " + new Date(envio.feedback.replicaEm).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
+              </div>
+              <div style={{ fontSize: 14, color: T.text, lineHeight: 1.6 }}>{envio.feedback.replica}</div>
+              <div style={{ fontSize: 12, color: T.dim }}>Para responder, complete o feedback abaixo e publique de novo — o aluno é avisado.</div>
+            </Card>
+          )}
+
           <Card style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <div style={{ fontSize: 11, color: T.mut, letterSpacing: 0.4, textTransform: "uppercase" }}>Feedback geral do dia</div>
@@ -2233,7 +2243,7 @@ function DemoCriado({ d, onFechar, onAbrir }) {
   );
 }
 
-function PersonalMentor({ session }) {
+function PersonalMentor({ session, alvo }) {
   const [dados, setDados] = useState(null);
   const [tags, setTags] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -2271,9 +2281,18 @@ function PersonalMentor({ session }) {
   const abrir = async (user, tipo, envioId) => {
     setJornada(null);
     setVista({ tipo, user, envioId });
-    try { setJornada(await api.get("/api/personal?user=" + encodeURIComponent(user))); }
+    try {
+      const j = await api.get("/api/personal?user=" + encodeURIComponent(user));
+      // Análise de um dia que não existe mais (o aluno removeu): mostra a ficha.
+      if (tipo === "analise" && !((j && j.envios) || []).some(e => e.id === envioId)) setVista({ tipo: "ficha", user });
+      setJornada(j);
+    }
     catch (e) { setErro(e.message); setVista(null); }
   };
+  // Vindo de uma notificação: abre direto a análise do dia ou a ficha do aluno.
+  useEffect(() => {
+    if (alvo && alvo.user) abrir(alvo.user, alvo.tipo === "analise" ? "analise" : "ficha", alvo.envioId);
+  }, [alvo && alvo.n]);
   const recarregarTudo = async () => {
     await carregar();
     if (vista) { try { setJornada(await api.get("/api/personal?user=" + encodeURIComponent(vista.user))); } catch (e) {} }
@@ -2420,7 +2439,7 @@ function PersonalMentor({ session }) {
 // ─── Entrada do módulo ───────────────────────────────────────────────────────
 // Equipe vê o painel do mentor; cliente vê a própria jornada. Não há alternância
 // manual: o papel decide, como no resto do hub.
-export default function PersonalScreen({ session }) {
+export default function PersonalScreen({ session, alvo }) {
   const staff = session && (session.role === "superadmin" || session.role === "moderator");
-  return staff ? <PersonalMentor session={session} /> : <PersonalAluno session={session} />;
+  return staff ? <PersonalMentor session={session} alvo={alvo} /> : <PersonalAluno session={session} />;
 }

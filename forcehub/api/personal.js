@@ -31,6 +31,24 @@ import {
 } from "./_pt-regras";
 import { dadosParaIA, gerarDiagnosticoIA, limparTexto, estadoInicial, dadosDoDiaParaIA, gerarFeedbackIA } from "./_pt-ia";
 import { montarDemo, camposQueFaltam, ehAlunoDeTeste, PLANO_VITRINE, DIAG_VITRINE } from "./_pt-demo";
+import { notificar } from "./_notificacoes";
+
+// ── Notificações para a equipe (só quando o PRÓPRIO aluno age) ─────────────
+const ddmmBR = (iso) => String(iso).slice(8, 10) + "/" + String(iso).slice(5, 7);
+const brl = (v) => (v < 0 ? "−" : "") + "R$ " + Math.abs(Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const trecho = (t, n) => { const s = String(t || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+function textoDoEnvio(e) {
+  const partes = [];
+  if (e.dia && e.dia.ops) partes.push(`${brl(e.dia.resultado)} em ${plural(e.dia.ops, "operação", "operações")}`);
+  const v = (e.violacoes || []).length;
+  if (v) partes.push(`${plural(v, "regra do plano quebrada", "regras do plano quebradas")}`);
+  if (e.emocional) partes.push(`humor ${e.emocional}/5`);
+  const anexos = [e.temRelatorio && "relatório", e.temPrint && "print"].filter(Boolean);
+  if (anexos.length) partes.push("com " + anexos.join(" e "));
+  const linha = partes.join(" · ");
+  return [linha, e.resumo ? `“${trecho(e.resumo, 140)}”` : ""].filter(Boolean).join(" — ");
+}
 
 const erro = (res, code, msg) => res.status(code).json({ ok: false, error: msg });
 
@@ -387,6 +405,14 @@ export default async function handler(req, res) {
       const lista = [...envios.filter(e => e.data !== data), envio];
       const salvos = await salvarEnvios(redis, alvo, reanalisar(ciclo, lista));
       const meu = salvos.find(e => e.data === data);
+      if (!staff) {
+        const nome = ciclo.nome || sess.name || alvo;
+        await notificar(redis, {
+          id: `envio:${alvo}:${data}`, tipo: existente ? "envio-atualizado" : "envio", aluno: alvo, nome,
+          titulo: `${nome} ${existente ? "atualizou" : "enviou"} o pregão de ${ddmmBR(data)}`,
+          texto: textoDoEnvio(meu || envio), link: { tipo: "analise", user: alvo, envioId: id },
+        }, { autor: sess.user });
+      }
       return res.status(200).json({ ok: true, envio: meu, substituiu: !!existente });
     }
 
@@ -446,6 +472,14 @@ export default async function handler(req, res) {
         },
       };
       await salvarEnvios(redis, alvo, reanalisar(ciclo, envios));
+      if (!staff && replica) {
+        const nome = ciclo.nome || sess.name || alvo;
+        await notificar(redis, {
+          id: `replica:${alvo}:${envios[i].id}`, tipo: "replica", aluno: alvo, nome,
+          titulo: `${nome} respondeu ao feedback de ${ddmmBR(envios[i].data)}`,
+          texto: `“${trecho(replica, 300)}”`, link: { tipo: "analise", user: alvo, envioId: envios[i].id },
+        }, { autor: sess.user });
+      }
       return res.status(200).json({ ok: true });
     }
 
@@ -458,6 +492,15 @@ export default async function handler(req, res) {
       if (!staff && alvoEnvio.status === "analisado") return erro(res, 409, "Um dia já analisado só o mentor pode remover.");
       await Promise.all(["relatorio", "print"].map(s => redis.del(kImg(alvo, alvoEnvio.id + "-" + s))));
       await salvarEnvios(redis, alvo, reanalisar(ciclo, envios.filter(e => e.id !== alvoEnvio.id)));
+      if (!staff) {
+        const nome = ciclo.nome || sess.name || alvo;
+        // Mesmo id da notificação do envio: ela passa a dizer que o dia saiu.
+        await notificar(redis, {
+          id: `envio:${alvo}:${alvoEnvio.data}`, tipo: "remocao", aluno: alvo, nome,
+          titulo: `${nome} removeu o envio de ${ddmmBR(alvoEnvio.data)}`,
+          texto: "O dia saiu da fila de análise.", link: { tipo: "ficha", user: alvo },
+        }, { autor: sess.user });
+      }
       return res.status(200).json({ ok: true });
     }
 
